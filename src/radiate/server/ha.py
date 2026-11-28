@@ -8,7 +8,8 @@ entities only) and `title`.
 
 With it comes when the Radiate integration last reported to this server. radiate-ha
 posts Home Assistant's `person` entities (`POST /api/v1/ha/persons`) when it starts and
-every 15 minutes, so a report older than about half an hour means it has stopped.
+every 15 minutes, so a report older than about half an hour means it has stopped. The
+last report is saved, so a restart of this server doesn't hide it.
 
 Transport-free, like `bridge`: the browser demo answers it too.
 """

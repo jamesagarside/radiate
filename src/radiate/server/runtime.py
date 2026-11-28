@@ -291,6 +291,13 @@ class Runtime:
         saved_outdoor = self.store.get(OUTDOOR_KEY)
         if saved_outdoor is not None:
             self.ha_outdoor = _restore_outdoor(saved_outdoor[0])
+        # The last report of Home Assistant's people, so a restart doesn't make the
+        # integration look silent until it next reports (every 15 minutes).
+        saved_persons = self.store.get(HA_PERSONS_KEY)
+        if saved_persons is not None:
+            persons = _restore_ha_persons(saved_persons[0])
+            if persons is not None:
+                self.ha_persons, self.ha_persons_at = persons, saved_persons[1]
         saved_layout = self.store.get("layout")
         if saved_layout is not None:
             self.layout = layout.restore(saved_layout[0], {r.id for r in self.cfg.rooms})
@@ -893,9 +900,13 @@ class Runtime:
 
         Each is `{"entity_id": "person.sam", "name": "Sam"}`. Only kept to show; linking
         a person is the household's `ha_person`, and presence still comes per person.
+        The report is saved, stamped with when it came, so the web UI can still say when
+        the integration last reported after a restart.
         """
         self.ha_persons = sorted(persons, key=lambda p: (p["name"].casefold(), p["entity_id"]))
         self.ha_persons_at = self._wall()
+        if self.store is not None:
+            self.store.put(HA_PERSONS_KEY, self.ha_persons, wall=self.ha_persons_at)
 
     def ha_persons_view(self) -> dict | None:
         """The last report of Home Assistant's `person` entities, or None without one."""
@@ -1847,6 +1858,7 @@ class Runtime:
 
 
 OUTDOOR_KEY = "outdoor_ha"
+HA_PERSONS_KEY = "ha_persons"
 
 
 def _learned_view(p: Provenance) -> dict:
@@ -1897,6 +1909,23 @@ def _restore_outdoor(data: object) -> OutdoorReading | None:
     if not plausible(t) or isinstance(at, bool) or not isinstance(at, (int, float)):
         return None
     return OutdoorReading(float(t), float(at), source if isinstance(source, str) else None)
+
+
+def _restore_ha_persons(data: object) -> list[dict] | None:
+    """The saved report of Home Assistant's `person` entities, or None if it is bad."""
+    if not isinstance(data, list):
+        return None
+    persons = []
+    for p in data:
+        if not isinstance(p, dict):
+            return None
+        entity_id, name = p.get("entity_id"), p.get("name")
+        if not isinstance(entity_id, str) or not entity_id.startswith("person."):
+            return None
+        if not isinstance(name, str):
+            return None
+        persons.append({"entity_id": entity_id, "name": name})
+    return persons
 
 
 def _intervals(history: deque[tuple[float, bool, bool]], now: float) -> tuple[list, list]:
