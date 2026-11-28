@@ -1,7 +1,8 @@
 """Linking people to Home Assistant `person` entities from the web UI.
 
 The integration reports the `person` entities it can see (`POST /api/v1/ha/persons`),
-the server keeps the latest list in memory and offers it in `GET /api/v1/household`,
+the server keeps the latest list (saved, so it outlasts a restart) and offers it in
+`GET /api/v1/household`,
 and each person's link (`ha_person`) is in `GET /api/v1/house` for the integration.
 """
 
@@ -18,8 +19,10 @@ from radiate.config import parse_site
 from radiate.drivers.live import LiveDriver
 from radiate.server.app import create_app
 from radiate.server.bridge import DemoSession, RequestError, handle
-from radiate.server.runtime import Runtime
+from radiate.server.ha import integration_view
+from radiate.server.runtime import HA_PERSONS_KEY, Runtime
 from radiate.server.setup import HouseholdSetup
+from radiate.server.store import Store
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "examples" / "household.yaml"
 ENV = {"RADIATE_MQTT_PASSWORD": "m", "RADIATE_SHELLY_PASSWORD": "s"}
@@ -36,14 +39,23 @@ async def _publish(topic, payload):
     return True
 
 
-def make(link: dict[str, str] | None = None) -> Runtime:
+def make(
+    link: dict[str, str] | None = None, store: Store | None = None, at: float = WED_0600
+) -> Runtime:
     data = yaml.safe_load(EXAMPLE.read_text())
     for pid, entity_id in (link or {}).items():
         data["household"]["people"][pid]["ha_person"] = entity_id
     site = parse_site(data, env=ENV)
-    wall = lambda: WED_0600  # noqa: E731
+    wall = lambda: at  # noqa: E731
     drv = LiveDriver(site, _publish, clock=lambda: 1000.0, wall=wall)
-    rt = Runtime(site.house, drv, household=site.household, timezone=site.timezone, wall=wall)
+    rt = Runtime(
+        site.house,
+        drv,
+        household=site.household,
+        timezone=site.timezone,
+        wall=wall,
+        store=store,
+    )
     rt.setup = HouseholdSetup(site)
     return rt
 
@@ -157,3 +169,35 @@ def test_demo_accepts_a_report():
     assert out == {"status": 200, "body": {"ok": True, "count": 2}}
     view = json.loads(demo.request("GET", "household"))["body"]
     assert [p["entity_id"] for p in view["ha_persons"]["persons"]] == ["person.alex", "person.sam"]
+
+
+def test_the_last_report_survives_a_restart(tmp_path):
+    db = tmp_path / "radiate.db"
+    rt = make(store=Store(db))
+    rt.restore()
+    handle(rt, "POST", "ha/persons", {"persons": PERSONS})
+    again = make(store=Store(db), at=WED_0600 + 600)
+    again.restore()
+    assert again.ha_persons_view() == rt.ha_persons_view()
+    assert integration_view(again) == {
+        "reported_at": "2026-11-18T06:00+00:00",
+        "reporting": True,
+    }
+
+
+@pytest.mark.parametrize(
+    "saved",
+    [
+        {"persons": []},
+        [{"entity_id": "light.sam", "name": "Sam"}],
+        [{"entity_id": "person.sam"}],
+        ["person.sam"],
+    ],
+)
+def test_a_bad_saved_report_is_ignored(tmp_path, saved):
+    store = Store(tmp_path / "radiate.db")
+    store.put(HA_PERSONS_KEY, saved, wall=WED_0600)
+    rt = make(store=store)
+    rt.restore()
+    assert rt.ha_persons_view() is None
+    assert integration_view(rt)["reported_at"] is None
