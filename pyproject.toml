@@ -50,8 +50,11 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 # python3-saml 1.16.0, the latest release, still calls datetime.utcnow() and
 # utcfromtimestamp(). Drop this once a release stops.
+# An unclosed file or connection fails the test that left it (see tests/conftest.py).
 filterwarnings = [
     "ignore:datetime.datetime.utc:DeprecationWarning:onelogin.saml2.utils",
+    "error::ResourceWarning",
+    "error::pytest.PytestUnraisableExceptionWarning",
 ]
 
 [tool.ruff]
