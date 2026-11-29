@@ -9,4 +9,4 @@ Runs the Radiate server inside Home Assistant OS. The control loop keeps running
 
 To run your own house, turn off **Demo mode** and put a configuration file in the App's config folder. Radiate uses the Mosquitto broker that Home Assistant provides. See `docs/deployment.md` and `docs/configuration.md` in the repository.
 
-**Pre-alpha:** the device drivers are untested on real hardware. A new configuration runs in dry run, which reads devices and writes nothing, until you change it.
+**Start in dry run:** Radiate has only run with Sonoff TRVZB valves and a Shelly 2PM Gen4, and this App has only run in demo mode. A new configuration runs in dry run, which reads devices and writes nothing, until you change it.

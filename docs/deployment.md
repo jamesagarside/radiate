@@ -1,6 +1,6 @@
 # Deployment
 
-This page covers every way to run Radiate today. Radiate is pre-alpha: the device drivers are untested on real hardware, so run any real house in dry run first and follow the one-valve rollout in [configuration](configuration.md#bring-radiate-in-gradually).
+This page covers every way to run Radiate today. Radiate has only run with Sonoff TRVZB valves and a Shelly 2PM Gen4, so run a new house in dry run first and follow the one-valve rollout in [configuration](configuration.md#bring-radiate-in-gradually).
 
 | Way to run | For | Status |
 |---|---|---|

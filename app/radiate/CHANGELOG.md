@@ -1,18 +1,22 @@
 # Changelog
 
-## 0.1.0
+## 1.0.0
 
-The first release. Radiate is pre-alpha: everything below is tested against a simulated house, and the device drivers haven't run on real hardware yet. A new configuration starts in dry run, which reads devices and writes nothing.
+The first stable release. Radiate has run a real house since November 2026: eight Sonoff TRVZB valves through Zigbee2MQTT, and an on/off oil boiler switched by a Shelly 2PM Gen4. Other valves and relays are untested, and this App has only run in demo mode. A new configuration starts in dry run, which reads devices and writes nothing.
 
 ### Control
 
 - Balances radiators by limiting how far each smart valve opens, so rooms near the boiler don't take all the hot water.
-- Learns how each room heats and cools, and how long hot water takes to reach each radiator.
+- Learns how each room heats and cools, and how long hot water takes to reach each radiator. Learned state survives upgrades.
 - Calls the boiler only when rooms need heat, with a minimum burn and rest time to stop short cycling.
-- Keeps the hot-water store to its own schedule.
-- Two demand modes: Eco (the default) and Comfort, which you can change while Radiate runs.
+- Keeps the hot-water store to its own schedule, with a boost.
+- Two demand modes: Eco (the default), which heats rooms by how they're used, and Comfort. You can change them while Radiate runs.
+- Quiet hours: no heating overnight except frost protection.
+- Preferred heat sinks and an opening hold, for where the hot water goes when the boiler runs on.
+- Fails warm: a missing or doubtful input, such as a phone that stops reporting, never lowers the heating. Uncertain presence counts as home.
 - Pauses learning in a room while an open fire or range cooker heats it.
 - Safe mode: if sensors or the broker go quiet, Radiate hands the boiler to the Shelly watchdog.
+- Resets what it learned in dry run when it takes over the boiler.
 
 ### Setup
 
@@ -20,15 +24,29 @@ The first release. Radiate is pre-alpha: everything below is tested against a si
 - Link each person to a Home Assistant `person` entity, so Radiate knows when they're away.
 - Drag the edge of a warm period in the week view to adjust one room without changing the routine.
 - `radiate discover` drafts your configuration from the devices Zigbee2MQTT knows.
+- Suggestions for the house from what Radiate has learned.
 
 ### Watching and checking
 
-- A web UI with each room's temperature, target and valve, and why Radiate made each decision.
-- Every tick is recorded. `radiate replay` shows what Radiate would have done during a dry run, and `radiate bootstrap` relearns room models from that history.
-- Oil and runtime estimates, stuck and leaking valve alerts, and boiler lockout detection.
-- Optional metrics export to Elastic.
+- A web UI built around a model of the house, with each room's temperature, target and valve, why Radiate made each decision, and its model of the room in plain words. A Guide explains the rest.
+- A Devices view with each device's battery, signal and network route.
+- A Savings view, which compares the oil the boiler used each day with a baseline, alongside how warm the rooms in use were.
+- Every tick is recorded. `radiate replay` shows what Radiate would have done during a dry run, `radiate bootstrap` relearns room models from that history, and the Raw data view shows each series.
+- Oil and runtime estimates, stuck and leaking valve alerts, and boiler lockout detection. Radiate says when the boiler relay can't be reached or the Shelly wants a password.
+- Metrics, the daily summary and savings export to Elastic or over OpenTelemetry, with a versioned telemetry schema.
+
+### Security
+
+- Optional user login: local passwords, OpenID Connect and SAML.
+- Three roles: admin, household (day-to-day control, no settings) and viewer, with one permission table for every route.
+- A security audit log.
 
 ### Home Assistant
 
 - Runs as a Home Assistant App, with the web UI in the sidebar.
-- Install the [radiate-ha](https://github.com/jamesagarside/radiate-ha) integration from HACS for climate entities, sensors and services. It needs radiate-ha 0.2.0 or later for the household and away features.
+- Install the [radiate-ha](https://github.com/jamesagarside/radiate-ha) integration 1.0.0 or later for climate entities, sensors, services and away. It can also send an outdoor temperature from a weather entity or sensor.
+- Settings in the web UI gives you a Home Assistant dashboard for your house, with Overview, Rooms and Analysis views, to copy or download.
+
+### Standalone server
+
+- A server image for amd64 and arm64 at `ghcr.io/jamesagarside/radiate`.

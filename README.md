@@ -4,7 +4,7 @@
 
 Plumbers balance a heating system by hand, turning the lockshield valve on each radiator to throttle the ones nearest the boiler so the far ones get their share of hot water. Radiate does that job in software, continuously, using smart radiator valves you already own.
 
-> **Status:** pre-alpha. The control core, simulator, web UI, Home Assistant integration and App are tested against a simulated house. The Zigbee2MQTT and Shelly drivers, `radiate discover`, dry run, the Shelly watchdog installer, and the tick history with replay and bootstrap are in place but untested on real devices. Run real installs in dry run first; see [configuration](docs/configuration.md). [Implementation status](docs/implementation-status.md) lists what is built.
+> **Status:** 1.0. Radiate has run a real house since November 2026: eight Sonoff TRVZB valves through Zigbee2MQTT, and an on/off oil boiler switched by a Shelly 2PM Gen4 with the Shelly watchdog installed. Other valves and relays are untested, and the Home Assistant App has only run in demo mode. Run a new house in dry run first; see [configuration](docs/configuration.md). [Implementation status](docs/implementation-status.md) lists what is built.
 
 ## Try it
 

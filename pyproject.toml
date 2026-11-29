@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "radiate"
-version = "0.1.0"
+version = "1.0.0"
 description = "Local-first whole-house hydronic balancing and boiler orchestration"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -48,6 +48,11 @@ testpaths = ["tests/core", "tests/config", "tests/drivers", "tests/sim", "tests/
 pythonpath = [".", "src"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+# python3-saml 1.16.0, the latest release, still calls datetime.utcnow() and
+# utcfromtimestamp(). Drop this once a release stops.
+filterwarnings = [
+    "ignore:datetime.datetime.utc:DeprecationWarning:onelogin.saml2.utils",
+]
 
 [tool.ruff]
 line-length = 100
