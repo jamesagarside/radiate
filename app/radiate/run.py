@@ -59,7 +59,10 @@ def supervisor_mqtt() -> dict:
 
 
 def main() -> None:
-    opts = json.load(open(OPTIONS)) if os.path.exists(OPTIONS) else {}
+    opts = {}
+    if os.path.exists(OPTIONS):
+        with open(OPTIONS, encoding="utf-8") as f:
+            opts = json.load(f)
     token = opts.get("token") or ""
     env = dict(os.environ, RADIATE_TOKEN=token)
     if opts.get("elastic_url"):
