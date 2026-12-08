@@ -741,6 +741,22 @@ Code: API `days[].eligible` false with `days[].why`.
 What litres are worked out from: `firing` (burner firing seen in the Shelly's channel power), `relay` (heating relay time, an upper bound) or `mixed` (part of the day each). A house signature uses days of one basis only.
 Code: `basis` in the daily summary and in `GET /api/v1/savings` (planned), Elastic `boiler.hours_basis`.
 
+**Tank level**:
+The oil left in the tank: the median of a tank-level sensor's readings in the last 24 hours, never one reading. Untrusted: nothing decides from it.
+Code: `Tank.level` (`radiate.core.tank`), `oil_tank.level_litres` in `state`, API `POST /api/v1/oil-tank`.
+
+**Refill**:
+Three tank readings in a row well above the tank level and agreeing with each other. It restarts the tank level's window and ends a burn-rate run.
+Code: `Refill`, `oil_tank.refills` and `oil_tank.last_refill`.
+
+**Burn rate**:
+Litres of oil per hour of burner firing, learned from the fall in tank level against metered firing hours over at least 21 days. Reported next to the nozzle rating, never applied.
+Code: `Tank.fit`, `oil_tank.burn_rate`.
+
+**Days of oil left**:
+The tank level divided by recent daily use (firing hours of the last whole metered days times the burn rate, or the nozzle rating until there is one).
+Code: `oil_tank.days_left`, `oil_tank.use_litres_per_day`.
+
 ## Safety and fallback
 
 **Safe mode**:

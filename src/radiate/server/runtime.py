@@ -83,6 +83,7 @@ from radiate.core.provenance import Provenance
 from radiate.core.quiet import apply_quiet, clock_text, format_window
 from radiate.core.series import observed_values, tick_values
 from radiate.core.suggestions import loss_confidence
+from radiate.core.tank import Tank
 from radiate.core.types import BoilerState, DemandMode, RoomRole, RoomUse
 from radiate.export import telemetry
 from radiate.server import layout
@@ -220,6 +221,9 @@ class Runtime:
     outdoor_stale_after_s: float = DEFAULT_STALE_AFTER_S
     ha_outdoor: OutdoorReading | None = None
     outdoor: OutdoorChoice | None = None  # what the core got on the last tick
+    # The oil tank (radiate.core.tank): levels from `POST /api/v1/oil-tank`, saved in
+    # the state database with the days and refills its burn rate is learned from.
+    tank: Tank = field(default_factory=Tank)
     layout: dict | None = None  # where rooms sit, for the web UI's model (server.layout)
     # The use level of each room on a hand-written schedule that gives one, as
     # (weekdays, weekend): `SiteConfig.schedule_use`. Household rooms ignore it.
@@ -291,6 +295,9 @@ class Runtime:
         saved_outdoor = self.store.get(OUTDOOR_KEY)
         if saved_outdoor is not None:
             self.ha_outdoor = _restore_outdoor(saved_outdoor[0])
+        saved_tank = self.store.get(TANK_KEY)
+        if saved_tank is not None:
+            self.tank = Tank.restore(saved_tank[0])
         # The last report of Home Assistant's people, so a restart doesn't make the
         # integration look silent until it next reports (every 15 minutes).
         saved_persons = self.store.get(HA_PERSONS_KEY)
@@ -459,6 +466,41 @@ class Runtime:
                 OUTDOOR_KEY,
                 {"temperature_c": float(temperature_c), "measured_at": at, "source": source},
             )
+
+    # --- oil tank ------------------------------------------------------------------------
+
+    def report_oil_tank(
+        self, litres: float | None, measured_at: float | None, source: str | None
+    ) -> bool:
+        """A tank level in litres from Home Assistant, or None to forget the entity.
+
+        `measured_at` is wall-clock seconds, or None for now. Returns whether the
+        reading was taken (radiate.core.tank ignores repeats and old readings).
+        """
+        now = self.wall()
+        if litres is None:
+            self.tank.forget()
+            taken = True
+        else:
+            taken = self.tank.report(
+                float(litres), now if measured_at is None else measured_at, now, source
+            )
+        if taken:
+            self._save_tank()
+        return taken
+
+    def _save_tank(self) -> None:
+        if self.store is not None:
+            self.store.put(TANK_KEY, self.tank.dump(), wall=self.wall())
+
+    def oil_tank_view(self) -> dict:
+        """The tank for `state`: level, days left, burn rate and refills."""
+        return self.tank.view(
+            self.wall(),
+            self.state.ledger.history,
+            self.cfg.boiler.nozzle_lph,
+            lambda t: local_iso(t, self.timezone),
+        )
 
     def _apply_outdoor(self, snap: Snapshot) -> None:
         """Choose the outdoor temperature the core gets (radiate.core.outdoor). With the
@@ -1403,6 +1445,8 @@ class Runtime:
         estimate = None
         if actions.day_summary is not None:
             self.daily.add(actions.day_summary)
+            self.tank.close_day(actions.day_summary, wall)
+            self._save_tank()
             if self.exporter is not None or self.otlp is not None:
                 estimate = self._day_estimate(actions.day_summary)
         # Reasons for the exporters, each with whether it is an alert.
@@ -1797,6 +1841,8 @@ class Runtime:
             # Where `outdoor` came from: `source` (`zigbee`, `home_assistant`, `simulated`
             # or null when 5 °C is assumed), its age, and the last Home Assistant report.
             "outdoor_reading": self.outdoor_view(),
+            # The oil tank (radiate.core.tank). Untrusted: nothing decides from it.
+            "oil_tank": self.oil_tank_view(),
             "boiler": {
                 "state": guard.state.value,
                 "relay": acts.heating_relay if acts else False,
@@ -1858,6 +1904,7 @@ class Runtime:
 
 
 OUTDOOR_KEY = "outdoor_ha"
+TANK_KEY = "oil_tank"
 HA_PERSONS_KEY = "ha_persons"
 
 
