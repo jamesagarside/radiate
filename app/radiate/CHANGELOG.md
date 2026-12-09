@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.0
+
+### Added
+
+- Oil tank level from Home Assistant (`POST /api/v1/oil-tank`). Radiate takes the median of a day's readings as the level, records refills, forecasts the days of oil left and learns the burner's real burn rate after three weeks of readings. The tank never changes how the heating runs.
+
 ## 1.0.0
 
 The first stable release. Radiate has run a real house since November 2026: eight Sonoff TRVZB valves through Zigbee2MQTT, and an on/off oil boiler switched by a Shelly 2PM Gen4. Other valves and relays are untested, and this App has only run in demo mode. A new configuration starts in dry run, which reads devices and writes nothing.
