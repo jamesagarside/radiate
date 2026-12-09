@@ -1,0 +1,113 @@
+"""The oil tank level from Home Assistant (`POST /api/v1/oil-tank`, radiate.core.tank)."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from aiohttp.test_utils import TestClient, TestServer
+from test_outdoor_api import H, Wall, make
+
+from radiate.server.app import create_app
+from radiate.server.bridge import DemoSession, RequestError, handle
+from radiate.server.store import Store
+
+SOURCE = "sensor.oil_tank_litres"
+
+
+def post(rt, litres, at=None, source=SOURCE):
+    body = {"litres": litres, "source": source}
+    if at is not None:
+        body["measured_at"] = at
+    return handle(rt, "POST", "oil-tank", body)
+
+
+def test_readings_give_a_level_and_repeats_are_not_taken():
+    rt = make()
+    assert post(rt, 1034, "2026-11-18T05:00:00+00:00")["taken"] is True
+    assert post(rt, 1034, "2026-11-18T05:00:00+00:00")["taken"] is False  # heartbeat
+    post(rt, 2212, "2026-11-18T05:30:00+00:00")
+    reply = post(rt, 1056, "2026-11-18T05:45:00+00:00")
+    tank = reply["oil_tank"]
+    assert tank["level_litres"] == 1056
+    assert tank["reading_litres"] == 1056
+    assert tank["readings"] == 3
+    assert tank["source"] == SOURCE
+    assert tank["measured_since"] == "2026-11-18T05:00+00:00"
+    assert tank["burn_rate"]["status"] == "waiting"
+    assert rt.describe()["oil_tank"] == tank
+
+
+def test_null_forgets_the_readings():
+    rt = make()
+    for at in ("05:00", "05:10", "05:20"):
+        post(rt, 1000, f"2026-11-18T{at}:00+00:00")
+    reply = handle(rt, "POST", "oil-tank", {"litres": None})
+    assert reply["oil_tank"]["level_litres"] is None
+    assert reply["oil_tank"]["measured_since"] == "2026-11-18T05:00+00:00"
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ({}, "litres is required"),
+        ({"litres": "7"}, "must be a number or null"),
+        ({"litres": True}, "must be a number or null"),
+        ({"litres": -1}, "between 0 and 100000"),
+        ({"litres": 5, "measured_at": "yesterday"}, "measured_at must be an ISO 8601"),
+        ({"litres": 5, "source": "x" * 101}, "source must be text"),
+    ],
+)
+def test_bad_requests(body, message):
+    rt = make()
+    with pytest.raises(RequestError) as err:
+        handle(rt, "POST", "oil-tank", body)
+    assert err.value.status == 400 and message in err.value.text
+    assert rt.tank.readings == []
+
+
+async def test_the_tank_survives_a_restart(tmp_path):
+    wall = Wall()
+    rt = make(store=Store(tmp_path / "radiate.db"), wall=wall)
+    rt.restore()
+    for at in ("05:00", "05:10", "05:20"):
+        post(rt, 1000, f"2026-11-18T{at}:00+00:00")
+    again = make(store=Store(tmp_path / "radiate.db"), wall=wall)
+    again.restore()
+    assert again.tank == rt.tank
+    assert again.describe()["oil_tank"]["level_litres"] == 1000
+
+
+async def test_a_closed_day_is_recorded_with_its_level(tmp_path):
+    wall = Wall()
+    rt = make(store=Store(tmp_path / "radiate.db"), wall=wall)
+    rt.restore()
+    await rt.step()
+    for at in ("05:00", "05:10", "05:20"):
+        post(rt, 1000, f"2026-11-18T{at}:00+00:00")
+    wall.t += 19 * 3600  # past local midnight
+    await rt.step()
+    assert len(rt.tank.days) == 1
+    assert rt.tank.days[0].level == 1000
+    again = make(store=Store(tmp_path / "radiate.db"), wall=wall)
+    again.restore()
+    assert len(again.tank.days) == 1
+
+
+async def test_http_route_needs_a_token_and_answers():
+    rt = make()
+    async with TestClient(TestServer(create_app(rt, token="secret"))) as c:
+        assert (await c.post("/api/v1/oil-tank", json={"litres": 5})).status == 401
+        resp = await c.post("/api/v1/oil-tank", json={"litres": 900}, headers=H)
+        assert resp.status == 200
+        assert (await resp.json())["oil_tank"]["reading_litres"] == 900
+        state = await (await c.get("/api/v1/state", headers=H)).json()
+        assert state["oil_tank"]["readings"] == 1
+
+
+def test_the_browser_demo_accepts_a_reading():
+    s = DemoSession()
+    s.step(1)
+    reply = json.loads(s.request("POST", "oil-tank", json.dumps({"litres": 1200})))
+    assert reply["status"] == 200
+    assert reply["body"]["oil_tank"]["reading_litres"] == 1200

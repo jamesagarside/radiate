@@ -180,6 +180,35 @@ def set_outdoor(rt: Runtime, body: Any) -> dict:
     return {"ok": True, "outdoor": rt.outdoor_view()}
 
 
+TANK_MAX_L = 100_000
+
+
+def set_oil_tank(rt: Runtime, body: Any) -> dict:
+    """An oil tank level from Home Assistant (radiate.core.tank).
+
+    `{"litres": 1034, "measured_at": "2026-12-08T21:09:57+00:00", "source":
+    "sensor.oil_tank_litres"}`. `measured_at` (when it was measured, optional, now
+    without it) and `source` (optional) are kept with it. A reading already taken, or
+    older than the last one, is ignored: `taken` says which. `{"litres": null}` drops
+    the readings and keeps what was learned.
+    """
+    body = require_object(body)
+    if "litres" not in body:
+        raise RequestError(400, "litres is required: the tank level in litres, or null to forget")
+    litres = body["litres"]
+    if litres is not None and (isinstance(litres, bool) or not isinstance(litres, (int, float))):
+        raise RequestError(400, "litres must be a number or null")
+    if litres is not None and not 0 <= litres <= TANK_MAX_L:
+        raise RequestError(400, f"litres must be between 0 and {TANK_MAX_L}")
+    raw_at = body.get("measured_at")
+    measured_at = None if raw_at is None else _local_time(rt, raw_at, "measured_at")
+    source = body.get("source")
+    if source is not None and (not isinstance(source, str) or len(source) > OUTDOOR_SOURCE_MAX):
+        raise RequestError(400, f"source must be text of at most {OUTDOOR_SOURCE_MAX} characters")
+    taken = rt.report_oil_tank(litres, measured_at, source or None)
+    return {"ok": True, "taken": taken, "oil_tank": rt.oil_tank_view()}
+
+
 HA_PERSONS_MAX = 200
 HA_NAME_MAX = 100
 
@@ -482,6 +511,8 @@ def handle(rt: Runtime, method: str, path: str, body: Any = None) -> dict:
             return set_ha_persons(rt, body)
         if parts == ["outdoor"]:
             return set_outdoor(rt, body)
+        if parts == ["oil-tank"]:
+            return set_oil_tank(rt, body)
         if len(parts) == 3 and parts[0] == "people":
             if parts[2] == "away":
                 return set_away(rt, parts[1], body)

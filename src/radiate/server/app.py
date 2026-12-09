@@ -556,6 +556,10 @@ async def set_outdoor(request: web.Request) -> web.Response:
     return await _post(request, bridge.set_outdoor)
 
 
+async def set_oil_tank(request: web.Request) -> web.Response:
+    return await _post(request, bridge.set_oil_tank)
+
+
 async def settings(request: web.Request) -> web.Response:
     return web.json_response(_rt(request).settings())
 
@@ -775,6 +779,7 @@ def create_app(
             web.post("/api/v1/people/{person_id}/home", say_home),
             web.post("/api/v1/ha/persons", set_ha_persons),
             web.post("/api/v1/outdoor", set_outdoor),
+            web.post("/api/v1/oil-tank", set_oil_tank),
             web.get("/api/v1/settings", settings),
             web.post("/api/v1/settings", set_settings),
             web.get("/api/v1/settings/config", config),

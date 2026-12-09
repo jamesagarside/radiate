@@ -72,6 +72,7 @@ PERMISSIONS: dict[tuple[str, str], str] = {
     ("POST", "/api/v1/people/{person_id}/presence"): ADMIN,  # from Home Assistant
     ("POST", "/api/v1/ha/persons"): ADMIN,  # from Home Assistant
     ("POST", "/api/v1/outdoor"): ADMIN,  # from Home Assistant
+    ("POST", "/api/v1/oil-tank"): ADMIN,  # from Home Assistant
     ("PUT", "/api/v1/settings/config"): ADMIN,
     ("DELETE", "/api/v1/settings/config"): ADMIN,
     ("DELETE", "/api/v1/settings/config/{target}"): ADMIN,

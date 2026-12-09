@@ -2,7 +2,8 @@
 
 The integration lives in its own repository (radiate-ha) and tests against `house.json` and
 `state.json`: the `/api/v1/house` and `/api/v1/state` responses of the demo runtime after about
-two days, with a nozzle rating, an override on Bedroom 1 and the Lounge fire switch on.
+two days, with a nozzle rating, an override on Bedroom 1, the Lounge fire switch on and three
+oil tank readings.
 `house_people.json` is `/api/v1/house` for the household in `examples/household.yaml`, with
 Home worker linked to the `person.home_worker` entity, for the integration's away tests.
 
@@ -45,6 +46,11 @@ async def generate(steps: int = STEPS) -> tuple[dict, dict]:
         await rt.step()
     rt.set_override("bedroom_1", 21.5, minutes=90)
     await rt.step()
+    # An oil tank level from Home Assistant: three readings over the last hour and a
+    # half, one of them wild, so `oil_tank` has a level.
+    now = rt.wall()
+    for back_min, litres in ((90, 1034), (60, 2212), (30, 1032)):
+        rt.report_oil_tank(litres, now - back_min * 60, "sensor.oil_tank_litres")
     return rt.house(), rt.describe()
 
 
