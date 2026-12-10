@@ -95,7 +95,7 @@ Comparison of signatures is constant-time (joserfc uses `hmac.compare_digest`).
 
 ### Handing the ticket to the frame
 
-The ticket never appears in a URL, a cookie set by Home Assistant, or a log. It goes from radiate-ha to the panel over Home Assistant's websocket, then from the panel to the frame with `postMessage`, then from the frame to Radiate in a POST body.
+The ticket never appears in a URL or a cookie set by Home Assistant, and neither Radiate nor radiate-ha logs it. It goes from radiate-ha to the panel over Home Assistant's websocket, then from the panel to the frame with `postMessage`, then from the frame to Radiate in a POST body. One exception: Home Assistant's own websocket debug logger (`homeassistant.components.websocket_api`, off by default) records every message it sends, the ticket reply included, so leave it off on a shared system. A ticket found there is single-use and expires within 60 seconds.
 
 1. The panel frames Radiate's address (`auth.public_url`). Radiate's page finds no session and goes to its login page.
 2. The login page, inside a frame and with the `home_assistant` method on, posts `{"type": "radiate-ticket-request", "v": 1}` to `window.parent`, with the target origin set to `auth.home_assistant.url`. A page on any other origin framing Radiate gets nothing.
