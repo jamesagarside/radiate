@@ -20,6 +20,7 @@ from .oidc import PENDING_TTL_S, OidcError
 from .passwords import DUMMY_HASH, MAX_LENGTH, verify_password
 from .saml import SamlError
 from .service import OIDC_COOKIE, AuthService, Identity
+from .ticket import TicketError
 
 log = logging.getLogger("radiate.auth")
 
@@ -53,6 +54,8 @@ SSO_WORDS = {
     "no_user": "the provider named no user",
     "not_permitted": "not in admins, households or viewers",
 }
+
+HA_LOGIN_PATH = "/api/v1/auth/home-assistant"
 
 
 def _failed(
@@ -150,6 +153,48 @@ async def me(request: web.Request) -> web.Response:
         s = ident.session
         out.update(user=s.username, method=s.method, csrf=s.csrf, expires=s.expires)
     return web.json_response(out)
+
+
+# --- Home Assistant (ADR-0009) -----------------------------------------------------------
+
+
+async def home_assistant_login(request: web.Request) -> web.Response:
+    """Exchange a ticket from radiate-ha for a session. Every refusal gets the same
+    401; the reason goes to the security log, the ticket goes nowhere."""
+    auth = _auth(request)
+    if auth is None or auth.ticket is None:
+        raise web.HTTPNotFound()
+    method = "home_assistant"
+    refused = web.json_response({"error": "invalid"}, status=401)
+    # JSON from Radiate's own page only: a cross-site form or page can't send one.
+    if request.content_type != "application/json":
+        auth.login_failed(request, method, "bad_request", "not sent as JSON")
+        return refused
+    if not auth.origin_ok(request):
+        auth.login_failed(request, method, "bad_request", "sent from another site")
+        return refused
+    try:
+        body = await request.json()
+    except ValueError:
+        auth.login_failed(request, method, "bad_request", "invalid JSON")
+        return refused
+    ticket = body.get("ticket") if isinstance(body, dict) else None
+    try:
+        identity = auth.ticket.check(ticket)
+    except TicketError as err:
+        auth.login_failed(request, method, err.code, str(err), err.user, err.subject)
+        return refused
+    response = web.json_response({"user": identity.username, "role": identity.role})
+    auth.start_session(
+        request,
+        response,
+        identity.username,
+        identity.role,
+        method,
+        lasts_s=auth.cfg.home_assistant.session_s,
+        subject=identity.subject,
+    )
+    return response
 
 
 # --- OIDC -------------------------------------------------------------------------------
@@ -250,6 +295,7 @@ def add_routes(app: web.Application) -> None:
             web.post("/api/v1/auth/login", login),
             web.post("/api/v1/auth/logout", logout),
             web.get("/api/v1/auth/me", me),
+            web.post(HA_LOGIN_PATH, home_assistant_login),
             web.get("/auth/oidc/start", oidc_start),
             web.get("/auth/oidc/callback", oidc_callback),
             web.get("/auth/saml/start", saml_start),

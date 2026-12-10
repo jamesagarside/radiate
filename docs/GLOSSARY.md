@@ -898,8 +898,12 @@ The one shared secret in `RADIATE_TOKEN`, sent as `Authorization: Bearer`. Used 
 Code: `TOKEN` in `radiate.server.app`.
 
 **Login**:
-Signing in to the web UI as a person, with a password (local user), OIDC or SAML. Off unless `auth.enabled`. See ADR-0006.
+Signing in to the web UI as a person, with a password (local user), OIDC, SAML or a Home Assistant sign-in ticket. Off unless `auth.enabled`. See ADR-0006.
 Code: `radiate.server.auth`, `AuthConfig`.
+
+**Sign-in ticket**:
+A signed statement from radiate-ha naming the Home Assistant user who opened Radiate's panel and whether they are a Home Assistant admin, valid for 60 seconds and accepted once, which Radiate exchanges for a session. Signed with a key derived from the API token. See ADR-0009. Avoid: token (that is the API token), pass.
+Code: `TicketChecker`, `ticket_key`, `HomeAssistantConfig`.
 
 **Local user**:
 A person with a username and password kept in `radiate.db`, managed with `radiate users`.

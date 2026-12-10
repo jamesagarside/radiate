@@ -5,7 +5,7 @@ This page lists every log record and metric Radiate sends over OTLP, with their 
 The schema is defined once, in code, in `radiate.export.telemetry`. The encoder takes each metric's name, unit and instrument from it, the tests check every record the encoder emits against it, and the tables on this page are generated from it. A test fails when this page and the code disagree.
 
 <!-- generated: version -->
-Current version: **1.0**.
+Current version: **1.1**.
 <!-- end generated: version -->
 
 ## Versions and how they change
@@ -91,7 +91,7 @@ Where OpenTelemetry has no convention, ECS names are used instead, as Elastic Se
 | `radiate.learning.invalidated` | WARN | `learning.invalidated`, `learning.reset`. | A room's learned model was dropped, invalidated by a release, or reset. |
 | `radiate.settings.changed` | INFO | `settings.saved`, `settings.reverted`, `household.setup`. | Settings were saved or reverted in the web UI, or the household setup changed. |
 | `radiate.export.dropped` | WARN | `export.dropped`. | The OpenTelemetry export lost data: a full queue dropped its oldest records, or the collector rejected some. At most one record an hour for each signal and cause, with the count since the last. |
-| `radiate.security.login` | INFO | `login`. | Someone signed in: with a password, OIDC or SAML. Security audit. |
+| `radiate.security.login` | INFO | `login`. | Someone signed in: with a password, OIDC, SAML or a Home Assistant ticket. Security audit. |
 | `radiate.security.login.failed` | WARN | `login`. | A sign-in was refused, with why. Security audit. |
 | `radiate.security.logout` | INFO | `logout`. | Someone signed out. Security audit. |
 | `radiate.security.session.ended` | INFO | `session.expired`, `session.idle`, `session.revoked`. | Sessions ended without signing out: they expired, or a password, role or account changed. Security audit. |
@@ -206,7 +206,7 @@ The OpenTelemetry export lost data: a full queue dropped its oldest records, or 
 
 #### `radiate.security.login`
 
-Someone signed in: with a password, OIDC or SAML. Security audit. Severity INFO (9). Body: `Signed in: alice (admin, password)`.
+Someone signed in: with a password, OIDC, SAML or a Home Assistant ticket. Security audit. Severity INFO (9). Body: `Signed in: alice (admin, password)`.
 
 | Attribute | Type | | Description |
 |---|---|---|---|
@@ -215,9 +215,10 @@ Someone signed in: with a password, OIDC or SAML. Security audit. Severity INFO 
 | `event.type` (ECS) | string | required | ECS type within the category. One of `start`, `end`, `info`, `access`, `change`, `creation`, `deletion`. |
 | `event.outcome` (ECS) | string | required | Whether what was tried succeeded. One of `success`, `failure`. |
 | `user.name` (OpenTelemetry) | string | required | Who: the Radiate username, or the user the single sign-on provider named. For a refused password sign-in or a lockout, the account tried; a name that matches no account is never recorded, `user.hash` stands for it. Left out when no one is known, and for the API token, ingress and the command line. |
+| `user.id` (OpenTelemetry) | string | optional | For a sign-in from Home Assistant: the Home Assistant user's ID, from a ticket whose signature checked out. Left out otherwise. |
 | `user.roles` (OpenTelemetry) | string[] | required | Their Radiate role: `admin`, `household` or `viewer`. |
 | `client.address` (OpenTelemetry) | string | optional | The client's IP address, behind any trusted proxies: the connection's, or from X-Forwarded-For only when the request came through one of `auth.trusted_proxies`. Left out for the command line. |
-| `radiate.auth.method` | string | required | How the person signed in, or how the request was authenticated. One of `password`, `oidc`, `saml`, `session`, `token`, `ingress`, `open`, `cli`. |
+| `radiate.auth.method` | string | required | How the person signed in, or how the request was authenticated. One of `password`, `oidc`, `saml`, `home_assistant`, `session`, `token`, `ingress`, `open`, `cli`. |
 | `user_agent.original` (OpenTelemetry) | string | optional | The request's User-Agent header, cut to 256 characters. |
 
 #### `radiate.security.login.failed`
@@ -232,8 +233,9 @@ A sign-in was refused, with why. Security audit. Severity WARN (13). Body: `Sign
 | `event.outcome` (ECS) | string | required | Whether what was tried succeeded. One of `success`, `failure`. |
 | `user.name` (OpenTelemetry) | string | optional | Who: the Radiate username, or the user the single sign-on provider named. For a refused password sign-in or a lockout, the account tried; a name that matches no account is never recorded, `user.hash` stands for it. Left out when no one is known, and for the API token, ingress and the command line. |
 | `user.hash` (OpenTelemetry) | string | optional | For a refused password sign-in or a lockout whose name matches no account: 16 hex digits of HMAC-SHA256 of the name under a per-install key, instead of `user.name`, as such a name is often a password typed in the wrong box. The same name always gives the same hash on one install. |
+| `user.id` (OpenTelemetry) | string | optional | For a sign-in from Home Assistant: the Home Assistant user's ID, from a ticket whose signature checked out. Left out otherwise. |
 | `client.address` (OpenTelemetry) | string | optional | The client's IP address, behind any trusted proxies: the connection's, or from X-Forwarded-For only when the request came through one of `auth.trusted_proxies`. Left out for the command line. |
-| `radiate.auth.method` | string | required | How the person signed in, or how the request was authenticated. One of `password`, `oidc`, `saml`, `session`, `token`, `ingress`, `open`, `cli`. |
+| `radiate.auth.method` | string | required | How the person signed in, or how the request was authenticated. One of `password`, `oidc`, `saml`, `home_assistant`, `session`, `token`, `ingress`, `open`, `cli`. |
 | `user_agent.original` (OpenTelemetry) | string | optional | The request's User-Agent header, cut to 256 characters. |
 | `error.type` (OpenTelemetry) | string | required | Why the sign-in was refused. One of `bad_request`, `bad_password`, `unknown_user`, `rate_limited`, `bad_state`, `provider_error`, `bad_signature`, `wrong_issuer`, `wrong_audience`, `expired`, `bad_nonce`, `bad_claims`, `replayed`, `no_user`, `not_permitted`. |
 | `radiate.security.count` | int, `{event}` | optional | How many identical events this record stands for, when repeats within a minute were folded into one. Left out for one. |
@@ -251,7 +253,7 @@ Someone signed out. Security audit. Severity INFO (9). Body: `Signed out: alice`
 | `user.name` (OpenTelemetry) | string | required | Who: the Radiate username, or the user the single sign-on provider named. For a refused password sign-in or a lockout, the account tried; a name that matches no account is never recorded, `user.hash` stands for it. Left out when no one is known, and for the API token, ingress and the command line. |
 | `user.roles` (OpenTelemetry) | string[] | optional | Their Radiate role: `admin`, `household` or `viewer`. |
 | `client.address` (OpenTelemetry) | string | optional | The client's IP address, behind any trusted proxies: the connection's, or from X-Forwarded-For only when the request came through one of `auth.trusted_proxies`. Left out for the command line. |
-| `radiate.auth.method` | string | optional | How the person signed in, or how the request was authenticated. One of `password`, `oidc`, `saml`, `session`, `token`, `ingress`, `open`, `cli`. |
+| `radiate.auth.method` | string | optional | How the person signed in, or how the request was authenticated. One of `password`, `oidc`, `saml`, `home_assistant`, `session`, `token`, `ingress`, `open`, `cli`. |
 | `user_agent.original` (OpenTelemetry) | string | optional | The request's User-Agent header, cut to 256 characters. |
 
 #### `radiate.security.session.ended`
@@ -266,7 +268,7 @@ Sessions ended without signing out: they expired, or a password, role or account
 | `event.outcome` (ECS) | string | required | Whether what was tried succeeded. One of `success`, `failure`. |
 | `user.name` (OpenTelemetry) | string | required | Who: the Radiate username, or the user the single sign-on provider named. For a refused password sign-in or a lockout, the account tried; a name that matches no account is never recorded, `user.hash` stands for it. Left out when no one is known, and for the API token, ingress and the command line. |
 | `user.roles` (OpenTelemetry) | string[] | optional | Their Radiate role: `admin`, `household` or `viewer`. |
-| `radiate.auth.method` | string | optional | How the person signed in, or how the request was authenticated. One of `password`, `oidc`, `saml`, `session`, `token`, `ingress`, `open`, `cli`. |
+| `radiate.auth.method` | string | optional | How the person signed in, or how the request was authenticated. One of `password`, `oidc`, `saml`, `home_assistant`, `session`, `token`, `ingress`, `open`, `cli`. |
 | `event.reason` (ECS) | string | required | Why the session ended: it reached `auth.session_days`, it was idle for `auth.idle_days`, or the user's password, role or account changed. One of `expired`, `idle`, `password_reset`, `role_changed`, `user_removed`. |
 | `radiate.sessions.ended` | int, `{session}` | required | How many sessions ended. |
 
@@ -300,7 +302,7 @@ An authenticated request was refused (403): the role may not make it, the CSRF t
 | `user.name` (OpenTelemetry) | string | optional | Who: the Radiate username, or the user the single sign-on provider named. For a refused password sign-in or a lockout, the account tried; a name that matches no account is never recorded, `user.hash` stands for it. Left out when no one is known, and for the API token, ingress and the command line. |
 | `user.roles` (OpenTelemetry) | string[] | optional | Their Radiate role: `admin`, `household` or `viewer`. |
 | `client.address` (OpenTelemetry) | string | optional | The client's IP address, behind any trusted proxies: the connection's, or from X-Forwarded-For only when the request came through one of `auth.trusted_proxies`. Left out for the command line. |
-| `radiate.auth.method` | string | optional | How the person signed in, or how the request was authenticated. One of `password`, `oidc`, `saml`, `session`, `token`, `ingress`, `open`, `cli`. |
+| `radiate.auth.method` | string | optional | How the person signed in, or how the request was authenticated. One of `password`, `oidc`, `saml`, `home_assistant`, `session`, `token`, `ingress`, `open`, `cli`. |
 | `user_agent.original` (OpenTelemetry) | string | optional | The request's User-Agent header, cut to 256 characters. |
 | `error.type` (OpenTelemetry) | string | required | Why: the role may not make the request, the CSRF token was missing or wrong, or the browser's Origin was another site's. One of `forbidden`, `csrf`, `origin`. |
 | `radiate.auth.needed_role` | string | optional | The lowest role that may make the request. One of `viewer`, `household`, `admin`. |
@@ -351,7 +353,7 @@ A user was added, removed, given a new password or a new role, with `radiate use
 | `event.outcome` (ECS) | string | required | Whether what was tried succeeded. One of `success`, `failure`. |
 | `user.target.name` (ECS) | string | required | The user who was added, changed or removed. |
 | `user.target.roles` (ECS) | string[] | optional | Their role after the change. |
-| `radiate.auth.method` | string | optional | How the person signed in, or how the request was authenticated. One of `password`, `oidc`, `saml`, `session`, `token`, `ingress`, `open`, `cli`. |
+| `radiate.auth.method` | string | optional | How the person signed in, or how the request was authenticated. One of `password`, `oidc`, `saml`, `home_assistant`, `session`, `token`, `ingress`, `open`, `cli`. |
 
 #### `radiate.security.config.changed`
 
@@ -366,7 +368,7 @@ Someone changed how Radiate runs: settings, the household setup, the layout, lea
 | `user.name` (OpenTelemetry) | string | optional | Who: the Radiate username, or the user the single sign-on provider named. For a refused password sign-in or a lockout, the account tried; a name that matches no account is never recorded, `user.hash` stands for it. Left out when no one is known, and for the API token, ingress and the command line. |
 | `user.roles` (OpenTelemetry) | string[] | optional | Their Radiate role: `admin`, `household` or `viewer`. |
 | `client.address` (OpenTelemetry) | string | optional | The client's IP address, behind any trusted proxies: the connection's, or from X-Forwarded-For only when the request came through one of `auth.trusted_proxies`. Left out for the command line. |
-| `radiate.auth.method` | string | optional | How the person signed in, or how the request was authenticated. One of `password`, `oidc`, `saml`, `session`, `token`, `ingress`, `open`, `cli`. |
+| `radiate.auth.method` | string | optional | How the person signed in, or how the request was authenticated. One of `password`, `oidc`, `saml`, `home_assistant`, `session`, `token`, `ingress`, `open`, `cli`. |
 | `user_agent.original` (OpenTelemetry) | string | optional | The request's User-Agent header, cut to 256 characters. |
 | `radiate.config.area` | string | required | What changed: the settings saved from the web UI, the household setup, the layout, learned models, or the heating or demand mode. One of `settings`, `household`, `layout`, `learning`, `mode`. |
 | `radiate.settings.paths` | string[] | optional | For settings and the household, which changed, as house-file paths. Settings never carry their values, as a value can be a secret. |
@@ -390,7 +392,7 @@ Someone used a day-to-day control: held a room's setpoint or cleared it, said a 
 | `user.name` (OpenTelemetry) | string | optional | Who: the Radiate username, or the user the single sign-on provider named. For a refused password sign-in or a lockout, the account tried; a name that matches no account is never recorded, `user.hash` stands for it. Left out when no one is known, and for the API token, ingress and the command line. |
 | `user.roles` (OpenTelemetry) | string[] | optional | Their Radiate role: `admin`, `household` or `viewer`. |
 | `client.address` (OpenTelemetry) | string | optional | The client's IP address, behind any trusted proxies: the connection's, or from X-Forwarded-For only when the request came through one of `auth.trusted_proxies`. Left out for the command line. |
-| `radiate.auth.method` | string | optional | How the person signed in, or how the request was authenticated. One of `password`, `oidc`, `saml`, `session`, `token`, `ingress`, `open`, `cli`. |
+| `radiate.auth.method` | string | optional | How the person signed in, or how the request was authenticated. One of `password`, `oidc`, `saml`, `home_assistant`, `session`, `token`, `ingress`, `open`, `cli`. |
 | `user_agent.original` (OpenTelemetry) | string | optional | The request's User-Agent header, cut to 256 characters. |
 | `radiate.control.kind` | string | required | Which day-to-day control was used. One of `setpoint`, `fire`, `boost`, `away`, `home`. |
 | `radiate.control.value` | string | optional | What it was set to: the setpoint in °C or `cleared`, `lit` or `out`, the boost's minutes (0 stops it), the local time someone counts as away until or `cleared`, or `home`. Never where anyone is. |
@@ -410,7 +412,7 @@ How Radiate lets people in, at every start. Security audit. Severity INFO (9). B
 | `event.type` (ECS) | string | required | ECS type within the category. One of `start`, `end`, `info`, `access`, `change`, `creation`, `deletion`. |
 | `event.outcome` (ECS) | string | required | Whether what was tried succeeded. One of `success`, `failure`. |
 | `radiate.auth.login` | bool | required | User login is on (`auth.enabled`). |
-| `radiate.auth.methods` | string[] | required | The sign-in methods that are on: `password`, `oidc`, `saml`. Empty with login off. |
+| `radiate.auth.methods` | string[] | required | The sign-in methods that are on: `password`, `oidc`, `saml`, `home_assistant`. Empty with login off. |
 | `radiate.auth.token` | bool | required | An API token (RADIATE_TOKEN) is set. |
 | `radiate.auth.ingress` | bool | required | Requests through Home Assistant ingress are trusted. |
 | `radiate.auth.trusted_proxies` | int, `{network}` | required | How many addresses or networks are trusted proxies. |

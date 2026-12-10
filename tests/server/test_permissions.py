@@ -59,6 +59,7 @@ def test_only_reads_and_signing_in_are_open():
                 ("GET", "/api/v1/health"),
                 ("GET", "/api/v1/auth/config"),
                 ("POST", "/api/v1/auth/login"),
+                ("POST", "/api/v1/auth/home-assistant"),
                 ("GET", "/api/v1/stream"),
             }
         if method != "GET" and needed == VIEWER:

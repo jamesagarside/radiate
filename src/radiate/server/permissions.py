@@ -31,6 +31,7 @@ PERMISSIONS: dict[tuple[str, str], str] = {
     ("GET", "/api/v1/health"): PUBLIC,
     ("GET", "/api/v1/auth/config"): PUBLIC,
     ("POST", "/api/v1/auth/login"): PUBLIC,
+    ("POST", "/api/v1/auth/home-assistant"): PUBLIC,
     # The stream checks its own: a session at the upgrade, or the token as its first
     # message. Every role may watch it.
     ("GET", "/api/v1/stream"): PUBLIC,
