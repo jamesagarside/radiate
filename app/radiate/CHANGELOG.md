@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.0
+
+### Added
+
+- Sign in from Home Assistant. Radiate's panel in the Home Assistant sidebar now signs you in as your Home Assistant user, with no second password ([ADR-0009](https://github.com/jamesagarside/radiate/blob/main/docs/adr/0009-home-assistant-sign-in-ticket.md)). The radiate-ha integration hands the panel a sign-in ticket that is signed, lasts 60 seconds and works once. Radiate exchanges it for a normal session. Home Assistant admins become Radiate admins and everyone else household, unless you say otherwise. The panel needs radiate-ha 1.2.0 or later.
+- New `auth.home_assistant` settings: `url` (your Home Assistant address, the only page allowed to frame Radiate), `admin_role` and `user_role` (`admin`, `household`, `viewer` or `none`), and `session_hours` (12 by default). It needs `auth.public_url` and `RADIATE_TOKEN`. Keep a local admin for when Home Assistant is down.
+- Sign-ins from Home Assistant and their refusals go in the security log, with the Home Assistant user ID as `user.id`. The telemetry schema is now 1.1, which only adds to 1.0.
+
 ## 1.1.0
 
 ### Added
