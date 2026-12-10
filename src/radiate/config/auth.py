@@ -85,6 +85,33 @@ class SamlConfig:
     label: str = "Sign in with SAML"
 
 
+# What a Home Assistant user's ticket may map to: a role, or `none` to refuse them.
+HA_ROLES = (*ROLES, "none")
+
+
+@dataclass(frozen=True, slots=True)
+class HomeAssistantConfig:
+    """Sign-in with a ticket from radiate-ha (ADR-0009).
+
+    `url` is Home Assistant's origin: the only page that may frame Radiate and hand it
+    a ticket. A Home Assistant admin gets `admin_role`, anyone else `user_role`; `none`
+    refuses them. Sessions started this way last `session_hours`.
+    """
+
+    url: str
+    admin_role: str = "admin"
+    user_role: str = "household"
+    session_hours: float = 12.0
+
+    @property
+    def session_s(self) -> float:
+        return self.session_hours * 3600
+
+    def role_for(self, admin: bool) -> str | None:
+        role = self.admin_role if admin else self.user_role
+        return None if role == "none" else role
+
+
 @dataclass(frozen=True, slots=True)
 class AuthConfig:
     enabled: bool = False
@@ -102,6 +129,7 @@ class AuthConfig:
     trusted_proxies: tuple[str, ...] = ()
     oidc: OidcConfig | None = None
     saml: SamlConfig | None = None
+    home_assistant: HomeAssistantConfig | None = None
 
     @property
     def session_s(self) -> float:
@@ -232,6 +260,41 @@ def _saml(ctx: Any, raw: dict) -> SamlConfig | None:
     )
 
 
+def _origin(ctx: Any, value: str, path: str) -> str:
+    """An https origin (http only on a loopback host), with no path, as browsers write
+    one: lower-case scheme and host, no trailing slash."""
+    if not _url(ctx, value, path, allow_path=False):
+        return value
+    parts = urlsplit(value)
+    if parts.username or parts.password:
+        ctx.err(path, "must not hold a username or password")
+    return f"{parts.scheme}://{parts.netloc.lower()}"
+
+
+def _home_assistant(ctx: Any, raw: dict) -> HomeAssistantConfig:
+    p = "auth.home_assistant."
+    ctx.unknown(raw, {"url", "admin_role", "user_role", "session_hours"}, p)
+    url = ctx.get(raw, "url", str, "", p)
+    if not url:
+        ctx.err(f"{p}url", "required: Home Assistant's address, such as https://hass.example.org")
+    else:
+        url = _origin(ctx, url, f"{p}url")
+    roles = {}
+    for key, default in (("admin_role", "admin"), ("user_role", "household")):
+        value = ctx.get(raw, key, str, default, p)
+        role = "none" if value.strip().lower() == "none" else normalise_role(value)
+        if role is None:
+            ctx.err(f"{p}{key}", "must be admin, household, viewer (or readonly) or none")
+            role = default
+        roles[key] = role
+    return HomeAssistantConfig(
+        url=url,
+        admin_role=roles["admin_role"],
+        user_role=roles["user_role"],
+        session_hours=ctx.number(raw, "session_hours", 12, 1, 720, p),
+    )
+
+
 def _proxies(ctx: Any, raw: dict, path: str) -> tuple[str, ...]:
     out = []
     for i, item in enumerate(_strings(ctx, raw, "trusted_proxies", path)):
@@ -261,6 +324,7 @@ def parse_auth(ctx: Any, raw: dict) -> AuthConfig:
             "trusted_proxies",
             "oidc",
             "saml",
+            "home_assistant",
         },
         p,
     )
@@ -284,9 +348,16 @@ def parse_auth(ctx: Any, raw: dict) -> AuthConfig:
     saml_raw = ctx.section(raw, "saml", p)
     oidc = _oidc(ctx, oidc_raw) if oidc_raw else None
     saml = _saml(ctx, saml_raw) if saml_raw else None
+    ha_raw = ctx.section(raw, "home_assistant", p)
+    home_assistant = _home_assistant(ctx, ha_raw) if "home_assistant" in raw else None
     if (oidc or saml) and not public_url:
         ctx.err(f"{p}public_url", "required for single sign-on: the address people use")
-    if enabled and not (local or oidc or saml):
+    if home_assistant and not public_url:
+        ctx.err(
+            f"{p}public_url",
+            "required for Home Assistant sign-in: the address the panel frames",
+        )
+    if enabled and not (local or oidc or saml or home_assistant):
         ctx.err(f"{p}local", "login is enabled but every sign-in method is off")
     return AuthConfig(
         enabled=enabled,
@@ -300,6 +371,7 @@ def parse_auth(ctx: Any, raw: dict) -> AuthConfig:
         trusted_proxies=_proxies(ctx, raw, p),
         oidc=oidc,
         saml=saml,
+        home_assistant=home_assistant,
     )
 
 

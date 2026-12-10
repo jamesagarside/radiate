@@ -750,6 +750,14 @@ def create_app(
     if login is not None:
         login.security = security
         app[AUTH] = login
+        csp = login.frame_ancestors()
+        if csp is not None:
+            # Only Home Assistant may frame Radiate once its sign-in is on (ADR-0009).
+
+            async def frame_policy(_: web.BaseRequest, response: web.StreamResponse) -> None:
+                response.headers.setdefault("Content-Security-Policy", csp)
+
+            app.on_response_prepare.append(frame_policy)
     add_routes(app)
     app.add_routes(
         [

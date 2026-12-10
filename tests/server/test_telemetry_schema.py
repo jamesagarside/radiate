@@ -90,6 +90,7 @@ def test_only_security_events_identify_people():
     personal = {
         "user.name",
         "user.hash",
+        "user.id",
         "user.target.name",
         "client.address",
         "user_agent.original",

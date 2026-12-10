@@ -23,6 +23,7 @@ from .accounts import Accounts, Session, normalise_username
 from .limiter import LoginLimiter
 from .oidc import OidcClient
 from .saml import INSTALL_HINT, SamlServiceProvider
+from .ticket import TicketChecker
 
 log = logging.getLogger("radiate.auth")
 
@@ -33,7 +34,12 @@ OIDC_CALLBACK = "/auth/oidc/callback"
 
 
 # How a session's method is named in the security log.
-METHOD_NAMES = {"local": "password", "oidc": "oidc", "saml": "saml"}
+METHOD_NAMES = {
+    "local": "password",
+    "oidc": "oidc",
+    "saml": "saml",
+    "home_assistant": "home_assistant",
+}
 REASON_WORDS = {
     "expired": "expired",
     "idle": "idle too long",
@@ -108,11 +114,13 @@ class AuthService:
         saml: SamlServiceProvider | None = None,
         limiter: LoginLimiter | None = None,
         security: SecurityLog | None = None,
+        ticket: TicketChecker | None = None,
     ):
         self.cfg = cfg
         self.accounts = accounts
         self.oidc = oidc
         self.saml = saml
+        self.ticket = ticket
         self.limiter = limiter or LoginLimiter()
         self.security = security or SecurityLog(None)
         self._proxies = proxy_networks(cfg.trusted_proxies)
@@ -189,14 +197,17 @@ class AuthService:
         username: str,
         role: str,
         method: str,
+        lasts_s: float | None = None,
+        subject: str | None = None,
     ) -> Session:
-        session_id, session = self.accounts.create_session(
-            username, role, method, self.cfg.session_s
-        )
+        """Start a session and set its cookie. `lasts_s` shortens it (Home Assistant
+        tickets); `subject` is the provider's user ID, for the security log."""
+        lasts_s = self.cfg.session_s if lasts_s is None else lasts_s
+        session_id, session = self.accounts.create_session(username, role, method, lasts_s)
         response.set_cookie(
             SESSION_COOKIE,
             session_id,
-            max_age=int(self.cfg.session_s),
+            max_age=int(lasts_s),
             path="/",
             httponly=True,
             secure=self.is_secure(request),
@@ -209,6 +220,7 @@ class AuthService:
             f"Signed in: {username} ({role}, {how})",
             {
                 "user.name": username,
+                "user.id": subject,
                 "user.roles": [role],
                 "client.address": self.client_ip(request),
                 "radiate.auth.method": how,
@@ -237,8 +249,10 @@ class AuthService:
         code: str,
         why: str,
         username: str | None = None,
+        subject: str | None = None,
     ) -> None:
-        """A refused sign-in. `why` is for people; `code` is the schema's error.type."""
+        """A refused sign-in. `why` is for people; `code` is the schema's error.type.
+        `subject` is the provider's user ID, when one is known and can be trusted."""
         who = f" for {username}" if username else ""
         self.security.record(
             telemetry.SECURITY_LOGIN_FAILED,
@@ -246,6 +260,7 @@ class AuthService:
             f"Sign-in refused{who}: {why}",
             {
                 **named(username),
+                "user.id": subject,
                 "client.address": self.client_ip(request),
                 "radiate.auth.method": METHOD_NAMES.get(method, method),
                 "user_agent.original": user_agent(request),
@@ -315,7 +330,16 @@ class AuthService:
             out.append({"id": "oidc", "label": self.cfg.oidc.label, "url": "auth/oidc/start"})
         if self.saml is not None:
             out.append({"id": "saml", "label": self.cfg.saml.label, "url": "auth/saml/start"})
+        if self.ticket is not None:
+            # Not secret: the login page posts its ticket request only to this origin.
+            out.append({"id": "home_assistant", "origin": self.cfg.home_assistant.url})
         return out
+
+    def frame_ancestors(self) -> str | None:
+        """The CSP that lets only Home Assistant frame Radiate, when its sign-in is on."""
+        if self.cfg.home_assistant is None:
+            return None
+        return f"frame-ancestors 'self' {self.cfg.home_assistant.url}"
 
 
 def _read_secret_file(path: str) -> str:
@@ -356,8 +380,10 @@ async def create_auth(
     accounts: Accounts,
     http: aiohttp.ClientSession | None = None,
     security: SecurityLog | None = None,
+    token: str = "",
 ) -> AuthService:
-    """Everything login needs, or AuthSetupError saying what is missing."""
+    """Everything login needs, or AuthSetupError saying what is missing. `token` is the
+    API token, from which Home Assistant tickets' key is derived (ADR-0009)."""
     oidc = None
     if cfg.oidc is not None:
         try:
@@ -381,7 +407,15 @@ async def create_auth(
         except saml_module.SamlError as err:
             raise AuthSetupError(f"auth.saml: {err}") from err
         saml = SamlServiceProvider(cfg.saml, cfg.public_url, idp)
-    return AuthService(cfg, accounts, oidc=oidc, saml=saml, security=security)
+    ticket = None
+    if cfg.home_assistant is not None:
+        if not token:
+            raise AuthSetupError(
+                "auth.home_assistant: needs the API token (RADIATE_TOKEN), which radiate-ha "
+                "and Radiate both derive the ticket key from"
+            )
+        ticket = TicketChecker(token, cfg.public_url, cfg.home_assistant.role_for)
+    return AuthService(cfg, accounts, oidc=oidc, saml=saml, security=security, ticket=ticket)
 
 
 def record_session_end(

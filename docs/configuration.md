@@ -263,10 +263,11 @@ User login for the web UI ([ADR-0006](adr/0006-user-login.md)). Without this sec
 | `audit_days` | 90 | How long the [security log](deployment.md#security-log) keeps an event, 1 to 3650. It applies whether or not `enabled` is on, as refused API requests are logged too |
 | `audit_controls` | `true` | Also record day-to-day controls in the security log: setpoint holds, Fire lit, hot-water boosts, Away and Home, with who and what, never where anyone is. Changed from the Settings view, it applies at once. Mode and household changes are recorded either way |
 | `secure_cookie` | `auto` | `auto` marks the session cookie `Secure` when the request came over HTTPS (directly, or from a trusted proxy that says so). `always` or `never` override it; use `never` only on a LAN for testing |
-| `public_url` | none | The address people use, such as `https://heating.example.org`. Required for single sign-on, which builds its redirect addresses from it. Must be `https` unless the host is `localhost` |
+| `public_url` | none | The address people use, such as `https://heating.example.org`. Required for single sign-on, which builds its redirect addresses from it, and for Home Assistant sign-in, whose tickets name it. Must be `https` unless the host is `localhost` |
 | `trusted_proxies` | none | IP addresses or networks of your reverse proxies. Only requests from these have their `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host` headers believed |
 | `oidc` | none | OpenID Connect single sign-on, below |
 | `saml` | none | SAML single sign-on, below. Needs the `radiate[saml]` extra |
+| `home_assistant` | none | Sign-in from Home Assistant's Radiate panel, below |
 
 `auth.oidc`:
 
@@ -297,6 +298,17 @@ User login for the web UI ([ADR-0006](adr/0006-user-login.md)). Without this sec
 
 Your provider must sign assertions with SHA-256 or stronger. Radiate refuses unsigned assertions, SHA-1 signatures, and responses it didn't ask for.
 
+`auth.home_assistant` ([ADR-0009](adr/0009-home-assistant-sign-in-ticket.md)) signs in whoever opens Radiate from Home Assistant's sidebar panel (added by radiate-ha) as their Home Assistant user, with no second password. radiate-ha hands the page a 60-second, single-use ticket signed with a key derived from `RADIATE_TOKEN`, so the token must be set. Radiate never calls Home Assistant.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `url` | required | Home Assistant's address, such as `https://hass.example.org`, with no path. Only this address may frame Radiate (`Content-Security-Policy: frame-ancestors`) and hand it a ticket. Must be `https` unless the host is `localhost` |
+| `admin_role` | `admin` | The role for a Home Assistant admin: `admin`, `household`, `viewer` or `none` to refuse them |
+| `user_role` | `household` | The role for any other Home Assistant user, from the same choices |
+| `session_hours` | 12 | A session started this way ends after this many hours, 1 to 720. The panel signs in again without asking, so someone removed from Home Assistant loses access within this time |
+
+The session cookie stays `SameSite=Lax`, so Radiate and Home Assistant must be on the same site, such as `radiate.example.org` and `hass.example.org`. Keep `local: true` and at least one local admin: it is the way in when Home Assistant is down.
+
 ```yaml
 auth:
   enabled: true
@@ -319,7 +331,7 @@ Roles, highest first:
 - **household** has day-to-day control: setpoints and holds, the heating mode, Eco or Comfort, hot-water boost, the fire switch, away and "I'm home", and room adjustments in the week view. Not Settings, the household setup (people, routines, temperatures), arranging rooms or resetting learning.
 - **viewer**, shown as Read only, can see every view except Settings and change nothing but signing out.
 
-Local users get their role from `radiate users add --role` (`readonly` is accepted for `viewer`); single sign-on users get theirs at each sign-in from `admins`, `households` and `viewers`, highest first. `radiate.server.permissions` lists the lowest role for every API route; the API token and Home Assistant ingress are admin.
+Local users get their role from `radiate users add --role` (`readonly` is accepted for `viewer`); single sign-on users get theirs at each sign-in from `admins`, `households` and `viewers`, highest first; Home Assistant users get `admin_role` or `user_role` at each sign-in, as Home Assistant says whether they are an admin. `radiate.server.permissions` lists the lowest role for every API route; the API token and Home Assistant ingress are admin.
 
 ### schedules
 

@@ -62,10 +62,10 @@ def _serve(args: argparse.Namespace) -> None:
         _start_otlp(runtime, site, session)
         store = _state_store(runtime, args)
         security = _start_security(runtime, store, auth_cfg)
-        login = await _start_login(auth_cfg, store, security, session)
+        token = os.environ.get("RADIATE_TOKEN", "")
+        login = await _start_login(auth_cfg, store, security, session, token)
         if login is not None:
             cleanup.append(login.close)
-        token = os.environ.get("RADIATE_TOKEN", "")
         ingress_ip = os.environ.get("RADIATE_INGRESS_IP", "")
         _record_login_config(security, auth_cfg, login, token, ingress_ip)
         runtime.start(interval_s=interval)
@@ -141,7 +141,12 @@ def _record_login_config(security, auth_cfg, login, token: str, ingress_ip: str)
     """Say at every start how Radiate lets people in, in the security log."""
     from radiate.export import telemetry
 
-    names = {"local": "password", "oidc": "oidc", "saml": "saml"}
+    names = {
+        "local": "password",
+        "oidc": "oidc",
+        "saml": "saml",
+        "home_assistant": "home_assistant",
+    }
     methods = [names[m["id"]] for m in login.methods()] if login is not None else []
     text = f"Login on: {', '.join(methods) or 'no method'}" if login is not None else "Login off"
     text += "; API token set" if token else "; no API token"
@@ -161,7 +166,7 @@ def _record_login_config(security, auth_cfg, login, token: str, ingress_ip: str)
     )
 
 
-async def _start_login(auth_cfg, store, security, session):
+async def _start_login(auth_cfg, store, security, session, token: str = ""):
     """Login (ADR-0006), if the configuration turns it on. Users and sessions live in
     the state database; the demo keeps them in memory unless --data-dir is given."""
     import logging
@@ -171,7 +176,7 @@ async def _start_login(auth_cfg, store, security, session):
     if not auth_cfg.enabled:
         return None
     try:
-        login = await create_auth(auth_cfg, Accounts(store.db), session, security)
+        login = await create_auth(auth_cfg, Accounts(store.db), session, security, token)
     except AuthSetupError as err:
         sys.exit(f"cannot start login: {err}")
     methods = ", ".join(m["id"] for m in login.methods())
