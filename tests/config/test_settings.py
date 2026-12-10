@@ -61,6 +61,7 @@ def every_section() -> dict:
             "public_url": "https://radiate.example.org",
             "oidc": {"issuer": "https://id.example.org", "client_id": "radiate", "admins": ["a"]},
             "saml": {"idp_metadata_file": "idp.xml", "admins": ["a"]},
+            "home_assistant": {"url": "https://hass.example.org"},
         },
     )
     return data

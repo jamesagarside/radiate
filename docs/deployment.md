@@ -204,6 +204,17 @@ The commands write to `radiate.db` directly, so they work while the server runs 
 
 Five wrong passwords for one username, or 20 from one address, within 15 minutes lock that username or address until 15 minutes after the oldest failure. The login page says how long to wait. The lock is in memory, so a restart clears it.
 
+### From Home Assistant's panel
+
+With `auth.home_assistant` set ([configuration](configuration.md#auth), [ADR-0009](adr/0009-home-assistant-sign-in-ticket.md)), radiate-ha's sidebar panel signs people in as their Home Assistant user: an admin there is an admin here, anyone else household, unless `admin_role` and `user_role` say otherwise. No password is asked for.
+
+- `RADIATE_TOKEN` must be set: radiate-ha and Radiate both derive the ticket key from it. Changing the token stops tickets issued before the change, not sessions already started.
+- `auth.public_url` must be the address the panel frames, exactly.
+- Only Home Assistant's address may frame Radiate once this is on.
+- Radiate and Home Assistant must be on the same site (for example both under `example.org`), or the browser won't send Radiate's cookie inside the frame.
+- Keep a local admin. When Home Assistant is down there is no panel, but Radiate's own address still offers the password sign-in.
+- A Home Assistant sign-in lasts `session_hours` (12 by default), then the panel signs in again without asking. `radiate users` doesn't list or end these sessions; removing someone from Home Assistant ends their access within that time.
+
 ### Behind a reverse proxy
 
 Login is only safe over HTTPS. Radiate doesn't terminate TLS itself, so put a reverse proxy such as Caddy, Traefik or nginx in front of it, and keep port 8099 off the internet.

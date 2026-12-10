@@ -39,7 +39,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-SCHEMA_VERSION = "1.0"
+SCHEMA_VERSION = "1.1"
 
 # Attribute types, as OTLP AnyValue carries them.
 STRING = "string"
@@ -298,6 +298,13 @@ USER_HASH = Attribute(
     "gives the same hash on one install.",
     convention="OpenTelemetry",
 )
+USER_ID = Attribute(
+    "user.id",
+    STRING,
+    "For a sign-in from Home Assistant: the Home Assistant user's ID, from a ticket "
+    "whose signature checked out. Left out otherwise.",
+    convention="OpenTelemetry",
+)
 USER_ROLES = Attribute(
     "user.roles",
     STRINGS,
@@ -331,7 +338,17 @@ AUTH_METHOD = Attribute(
     "radiate.auth.method",
     STRING,
     "How the person signed in, or how the request was authenticated.",
-    values=("password", "oidc", "saml", "session", "token", "ingress", "open", "cli"),
+    values=(
+        "password",
+        "oidc",
+        "saml",
+        "home_assistant",
+        "session",
+        "token",
+        "ingress",
+        "open",
+        "cli",
+    ),
 )
 NEEDED_ROLE = Attribute(
     "radiate.auth.needed_role",
@@ -479,7 +496,8 @@ LOGIN_ON = Attribute(
 LOGIN_METHODS = Attribute(
     "radiate.auth.methods",
     STRINGS,
-    "The sign-in methods that are on: `password`, `oidc`, `saml`. Empty with login off.",
+    "The sign-in methods that are on: `password`, `oidc`, `saml`, `home_assistant`. "
+    "Empty with login off.",
     required=True,
 )
 TOKEN_SET = Attribute(
@@ -895,11 +913,13 @@ SECURITY_EVENTS: tuple[EventDef, ...] = (
     EventDef(
         SECURITY_LOGIN,
         "INFO",
-        "Someone signed in: with a password, OIDC or SAML. Security audit.",
+        "Someone signed in: with a password, OIDC, SAML or a Home Assistant ticket. "
+        "Security audit.",
         "`Signed in: alice (admin, password)`.",
         (
             *_SEC,
             USER_NAME.needed(),
+            USER_ID,
             USER_ROLES.needed(),
             CLIENT_ADDRESS,
             AUTH_METHOD.needed(),
@@ -916,6 +936,7 @@ SECURITY_EVENTS: tuple[EventDef, ...] = (
             *_SEC,
             USER_NAME,
             USER_HASH,
+            USER_ID,
             CLIENT_ADDRESS,
             AUTH_METHOD.needed(),
             USER_AGENT,

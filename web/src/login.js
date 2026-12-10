@@ -22,6 +22,44 @@ function showError(text) {
   el.hidden = !text;
 }
 
+// Inside Home Assistant's Radiate panel (ADR-0009): ask the panel for a sign-in ticket.
+// The request goes only to Home Assistant's origin, and only a reply from the parent
+// window on that origin counts. Resolves to the ticket, or null after `ms`.
+function askHomeAssistant(origin, ms = 5000) {
+  return new Promise((resolve) => {
+    const done = (ticket) => {
+      clearTimeout(timer);
+      window.removeEventListener("message", onMessage);
+      resolve(ticket);
+    };
+    const onMessage = (e) => {
+      if (e.source !== window.parent || e.origin !== origin) return;
+      const d = e.data;
+      if (!d || d.type !== "radiate-ticket" || d.v !== 1 || typeof d.ticket !== "string") return;
+      done(d.ticket);
+    };
+    const timer = setTimeout(() => done(null), ms);
+    window.addEventListener("message", onMessage);
+    window.parent.postMessage({ type: "radiate-ticket-request", v: 1 }, origin);
+  });
+}
+
+// Exchange the ticket for a session. "ok", "refused", or "none" if no ticket came.
+async function signInWithHomeAssistant(origin) {
+  const ticket = await askHomeAssistant(origin);
+  if (!ticket) return "none";
+  try {
+    const res = await fetch(api("auth/home-assistant"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ticket }),
+    });
+    return res.ok ? "ok" : "refused";
+  } catch {
+    return "refused";
+  }
+}
+
 const minutes = (s) => {
   const m = Math.max(1, Math.ceil(s / 60));
   return `${m} min`;
@@ -47,8 +85,24 @@ async function init() {
     showError("Single sign-on didn't work. Try again, or ask whoever runs Radiate to check its log.");
   }
 
+  const ha = cfg.methods.find((m) => m.id === "home_assistant");
+  const framed = window.parent !== window;
+  let refused = false;
+  if (ha && framed) {
+    const intro = $("login-intro");
+    const said = intro.textContent;
+    intro.textContent = "Signing in with Home Assistant\u2026";
+    const outcome = await signInWithHomeAssistant(ha.origin);
+    if (outcome === "ok") { window.location.replace(home()); return; }
+    intro.textContent = said;
+    refused = outcome === "refused";
+    if (refused) {
+      showError("Home Assistant couldn't sign you in. Reload to try again, or sign in another way.");
+    }
+  }
+
   const local = cfg.methods.some((m) => m.id === "local");
-  const sso = cfg.methods.filter((m) => m.id !== "local");
+  const sso = cfg.methods.filter((m) => m.url);
   if (cfg.first_user_needed) {
     $("login-first").hidden = false;
     $("login-foot").hidden = true;
@@ -71,7 +125,11 @@ async function init() {
     box.hidden = false;
     $("login-or").hidden = !(local && !cfg.first_user_needed);
   }
-  if (!local && !sso.length) showError("No way to sign in is turned on. Check the auth section of the house file.");
+  if (!local && !sso.length && !refused) {
+    showError(ha
+      ? "Open Radiate from Home Assistant's sidebar to sign in."
+      : "No way to sign in is turned on. Check the auth section of the house file.");
+  }
 }
 
 $("login-form").addEventListener("submit", async (e) => {
