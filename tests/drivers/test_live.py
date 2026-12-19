@@ -13,7 +13,7 @@ from radiate.config import load_site, parse_site
 from radiate.core import Mode
 from radiate.core.types import Actions, BoilerState, ValveAction
 from radiate.drivers.live import LiveDriver
-from radiate.drivers.shelly import HEARTBEAT_KEY, ShellyBoiler, ShellyRpc
+from radiate.drivers.shelly import HEARTBEAT_KEY, ShellyBoiler, ShellyRpc, SwitchStatus
 from radiate.server.runtime import Runtime
 
 from .fake_shelly import FakeShelly
@@ -466,3 +466,32 @@ async def test_snapshot_carries_the_relay_and_burner_as_read(fake_shelly):
     assert snap.heating_burner is True
     assert snap.store_burner is None  # the store channel has not shown its burner yet
     assert snap.relay_follows_commands is False
+
+
+async def test_unread_relay_and_marginal_metering_reach_the_snapshot_and_alerts():
+    """A relay that can't be read, and a metered channel without a reading, are unread
+    time (spec 5.6); a house with no relay has none."""
+
+    class Relay:
+        reachable = True
+        heating = store = SwitchStatus(output=True, apower=None)
+        heating_burner = store_burner = None
+        meter_lost = False
+        errors = 0
+
+        async def refresh(self):
+            pass
+
+        def metering_problems(self):
+            return ["Hot water burner metering is marginal"]
+
+    drv, _, _ = make()
+    feed(drv)
+    assert (await drv.snapshot(Mode.AUTO, {}, False, set())).relay_unread is False
+    drv.boiler = relay = Relay()
+    assert (await drv.snapshot(Mode.AUTO, {}, False, set())).relay_unread is False
+    assert "metering.marginal" in {a.code for a in drv.alerts()}
+    relay.meter_lost = True
+    assert (await drv.snapshot(Mode.AUTO, {}, False, set())).relay_unread is True
+    relay.meter_lost, relay.reachable = False, False
+    assert (await drv.snapshot(Mode.AUTO, {}, False, set())).relay_unread is True

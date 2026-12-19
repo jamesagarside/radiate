@@ -254,6 +254,17 @@ class LiveDriver:
                 if isinstance(value, (int, float)) and not isinstance(value, bool):
                     dev.remember(key, float(value), age, now)
 
+    def meter_memory(self) -> dict[str, Any]:
+        """What burner metering has learned of each relay channel, for the runtime to
+        save, so a restart does not start the proof again (spec 5.6)."""
+        get = getattr(self.boiler, "meter_memory", None)
+        return get() if callable(get) else {}
+
+    def restore_meter_memory(self, data: object) -> None:
+        put = getattr(self.boiler, "restore_meter_memory", None)
+        if callable(put):
+            put(data)
+
     async def request_state(self) -> None:
         """Ask every TRV for its current state (a read, so also done in dry run)."""
         for w in self.writers.values():
@@ -343,6 +354,11 @@ class LiveDriver:
             if self._relay_seen_at is not None:
                 unseen = now - self._relay_seen_at
             self._relay_seen_at = now
+        # A relay there is but that could not be read, or a channel that metered the burner
+        # and gave no power reading: accounting reports the time rather than lose it.
+        unread = self.boiler is not None and (
+            not observed or bool(getattr(self.boiler, "meter_lost", False))
+        )
         return Snapshot(
             now=now,
             minute_of_day=minute,
@@ -360,6 +376,7 @@ class LiveDriver:
             relay_observed=observed,
             heating_burner=heating_burner,
             store_burner=store_burner,
+            relay_unread=unread,
         )
 
     async def apply(self, actions: Actions) -> None:
@@ -493,6 +510,9 @@ class LiveDriver:
                 "rejected": "Boiler relay (Shelly) refused the password. Check it in Settings, Boiler relay",
             }.get(problem, "Boiler relay (Shelly) not reachable")
             out.append(Reason("driver.shelly", message))
+        problems = getattr(self.boiler, "metering_problems", None)
+        if callable(problems):
+            out.extend(Reason("metering.marginal", message) for message in problems())
         # Battery, signal and silent sensors. The relay has its own alert above, and
         # while the broker or Zigbee2MQTT is down every device would be listed.
         if self._zigbee_up():
