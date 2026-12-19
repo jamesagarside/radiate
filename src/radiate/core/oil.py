@@ -404,7 +404,8 @@ def figures(
     closed = [d for d in costs.days if _same_month(d.day, label) and d.day < label]
     known = [d for d in closed if d.known]
     first = _first_of_month(label)
-    yesterday = next((d for d in costs.days if d.day == label - 1 and d.known), None)
+    # The last closed day, as in `accounting`: after an outage it can be further back.
+    yesterday = next((d for d in reversed(costs.days) if d.day < label), None)
     usual = tank.draw.usual if tank.draw is not None else None
 
     def appliance(a: Any) -> dict[str, Any]:
@@ -442,8 +443,10 @@ def figures(
         },
         "appliances": [appliance(a) for a in cfg.appliances],
         "per_day": _tally(cfg, [per_day]).split(),
-        "today": _tally(cfg, [open_day]).split(),
-        "yesterday": _tally(cfg, [yesterday]).split() if yesterday is not None else None,
+        "today": {"day": label, **_tally(cfg, [open_day]).split()},
+        "yesterday": {"day": yesterday.day, **_tally(cfg, [yesterday]).split()}
+        if yesterday is not None and yesterday.known
+        else None,
         "month": {
             "from": date.fromordinal(first).isoformat(),
             # Closed days that are counted, and those before today that are not.
@@ -481,7 +484,7 @@ def unknown(cfg: TankConfig, switches: Switches) -> dict[str, Any]:
             for a in cfg.appliances
         ],
         "per_day": split,
-        "today": split,
+        "today": {"day": None, **split},
         "yesterday": None,
         "month": {"from": None, "days": 0, "days_missing": 0, **split},
     }

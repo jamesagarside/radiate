@@ -104,7 +104,8 @@ async def test_state_gives_costs_for_each_appliance():
         day["boiler"]["cost"] + day["appliances"]["range_cooker"]["cost"]
     )
     kept = rt.daily.days()[-1]["oil"]
-    assert kept == day
+    assert {"day": rt.daily.days()[-1]["day"], **kept} == day
+    assert oil["today"]["day"] == day["day"] + 1
 
 
 async def test_the_house_lists_its_appliances():
@@ -300,6 +301,7 @@ async def test_a_fault_in_the_costs_is_told_apart_and_ends(monkeypatch):
         )
         state = rt.describe()
         assert state["oil_tank"]["days_left"] is not None and not state["oil_tank"]["stale"]
+        assert state["oil"]["today"]["day"] is None
         assert state["oil"]["today"]["tank"] == {"litres": None, "cost": None, "kwh": None}
         assert state["oil"]["appliances"][0]["on"] is True
     await rt.step()
@@ -438,3 +440,13 @@ async def test_today_is_never_more_than_a_day_when_the_clock_jumps():
     rt.wall.t -= 50 * 86400
     day = rt.describe()["oil"]["today"]["appliances"]["range_cooker"]
     assert day["litres"] == pytest.approx(1.4, abs=0.02)
+
+
+async def test_yesterday_is_the_last_closed_day_after_an_outage():
+    rt = await settled()
+    closed = rt.describe()["oil"]["yesterday"]
+    rt.state.ledger.today.day += 3
+    rt.wall.t += 3 * 86400
+    oil = rt.describe()["oil"]
+    assert oil["yesterday"] == closed
+    assert oil["month"]["days_missing"] == 3
