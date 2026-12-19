@@ -763,15 +763,15 @@ The oil the boiler used in a day, heating plus the hot-water store. Heating oil 
 Code: `litres_total`, `burner_hours_total` and `kwh_total` in the daily summary, beside `litres`, `burner_hours` and `kwh`.
 
 **Tank level**:
-The oil left in the tank: the time-weighted mean of a tank-level sensor's readings in the last 24 hours, leaving out wild ones. Never one reading. Kept, and marked stale, when readings stop. Untrusted: nothing decides from it.
-Code: `Tank.level` (`radiate.core.tank`), `oil_tank.level_litres` and `oil_tank.stale` in `state`, API `POST /api/v1/oil-tank`.
+The oil left in the tank: the time-weighted mean of a tank-level sensor's readings in the last 24 hours, leaving out wild ones. Never one reading. Kept, and marked stale, when readings stop, while days of oil left count down. Untrusted: nothing decides from it.
+Code: `Tank.level` (`radiate.core.tank`), `oil_tank.level_litres` and `oil_tank.stale` in `state`, API `POST /api/v1/oil-tank`, alert `oil.level_stale`.
 
 **Sensor step**:
 The smallest change a tank-level sensor can show, about 22 L (1 cm) for the reference sender.
 Code: `Tank.resolution`, config `tank.resolution_l`, `oil_tank.measured_use.resolution_litres`.
 
 **Refill**:
-Tank readings well above the tank level that agree with each other for 3 hours. It restarts the tank level's window, measured use and the burn-rate run.
+Tank readings well above the tank level that agree with each other for 3 hours. It restarts the tank level's window. Measured use and the burn rate carry on through it. One that goes back within 3 days was the sensor, and is removed.
 Code: `Jump`, `oil_tank.refills` and `oil_tank.last_refill`.
 
 **Sudden drop**:
@@ -779,23 +779,23 @@ The same as a refill, downwards: oil taken, or a burst pipe.
 Code: `Jump`, `oil_tank.drops`, `oil_tank.last_drop`, alert `oil.sudden_drop`.
 
 **Measured use**:
-How many litres a day the tank falls, whatever uses the oil, with a low and a high figure from the sensor step. `provisional` at first, then `measured`.
-Code: `Tank.use`, `oil_tank.measured_use`.
+How many litres a day the tank falls, whatever uses the oil, with a low and a high figure from how much the daily levels scatter. `provisional` at first and after a change of rate, then `measured`. Kept through a refill, a drop or a gap in the readings.
+Code: `Tank.use`, `oil_tank.measured_use` (`trend`, `usual_litres_per_day`, `carried`), alert `oil.use_up`.
 
 **Other use**:
-Measured use less the boiler's metered use: another appliance on the tank, such as a range cooker, or a leak.
-Code: `oil_tank.shares`, config `tank.other_consumer`.
+Measured use less the boiler's metered use: another appliance on the tank, such as a range cooker, or a leak. A rise above what it usually takes raises an alert, even when the appliance is named.
+Code: `oil_tank.shares`, `Tank.other`, config `tank.other_consumer`, alert `oil.other_use_up`.
 
 **Accounting mismatch**:
 The tank and the boiler's metered use disagree by more than the sensor step and the nozzle rating can explain.
 Code: `oil_tank.mismatch` (`faster` or `slower`), alert `oil.accounting_mismatch`.
 
 **Burn rate**:
-Litres of oil per hour of burner firing, learned from the fall in tank level against metered firing hours and a constant draw a day, over at least 21 days. Reported next to the nozzle rating, never applied.
+Litres of oil per hour of burner firing, learned from the fall in tank level against metered firing hours and a constant draw a day, over at least 21 days. Reported next to the nozzle rating, which stays what litres are counted from. The tank's own figures use it when there is no nozzle rating.
 Code: `Tank.fit`, `oil_tank.burn_rate`.
 
 **Days of oil left**:
-The tank level, less any reserve, divided by measured use. Until there is a measured use, divided by the boiler's recent metered use.
+The tank level, less any reserve, divided by measured use. Until there has been a measured use, divided by the boiler's recent metered use.
 Code: `oil_tank.days_left`, `days_left_low`, `days_left_high` and `use_rate`, config `tank.reserve_l`.
 
 ## Safety and fallback

@@ -445,7 +445,7 @@ SECTIONS: list[Section] = [
                 "Other appliance",
                 "Anything else that burns oil from this tank, such as a range cooker. "
                 "Radiate shows its share and stops warning that the tank falls faster than "
-                "the boiler burns.",
+                "the boiler burns. It still warns if that share goes up.",
                 optional=True,
                 restart=False,
             ),
