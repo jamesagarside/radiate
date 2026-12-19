@@ -7,6 +7,7 @@ discovery once the server listens. Standard library only.
 
 import json
 import os
+import signal
 import socket
 import time
 import urllib.request
@@ -101,6 +102,10 @@ def main() -> None:
             raise SystemExit(f"Radiate: {path} not found. Create it or turn demo back on.")
         env.update(supervisor_mqtt())
         args += ["--config", path, "--data-dir", DATA_DIR]
+    # The server takes over this process and never waits for the child, which would stay as a
+    # zombie. This lasts through exec: the system clears finished children away itself. The
+    # server starts no processes of its own, whose exit codes this would hide.
+    signal.signal(signal.SIGCHLD, signal.SIG_IGN)
     if os.fork() == 0:
         try:
             announce_when_listening(token)

@@ -76,6 +76,12 @@ time.sleep(60)
 """
 
 
+def children(pid: int) -> list[str]:
+    """The process's children as `ps` shows them, zombies included."""
+    out = subprocess.run(["ps", "-Ao", "ppid,stat,comm"], capture_output=True, text=True).stdout
+    return [line for line in out.splitlines()[1:] if int(line.split()[0]) == pid]
+
+
 def test_the_server_takes_over_the_process_and_is_then_announced(tmp_path):
     """Run for real with a stand-in `radiate` that takes half a second to listen: the server
     keeps the script's process, so the Supervisor's stop signal reaches it."""
@@ -120,6 +126,12 @@ def test_the_server_takes_over_the_process_and_is_then_announced(tmp_path):
         while not announced and time.monotonic() < deadline:
             time.sleep(0.05)
         assert announced == [(server_port, "t0ken", True)]
+        # The server never waits for the child that announced, so nothing may be left of it.
+        # macOS forgets an ignored SIGCHLD on exec; the App only runs on Linux.
+        if sys.platform == "linux":
+            while children(process.pid) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert children(process.pid) == []
         process.send_signal(signal.SIGTERM)
         assert process.wait(5) == -signal.SIGTERM
     finally:
