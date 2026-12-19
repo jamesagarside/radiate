@@ -22,6 +22,11 @@ const nextDay = (iso) => new Date(parse(iso).getTime() + 86400000).toISOString()
 // "1,243": a level or a big total. "7.6": litres a day, one decimal under 100.
 export const whole = (x) => (x == null ? NONE : Math.round(x).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ","));
 export const litres = (x) => (x == null ? NONE : x < 99.95 ? x.toFixed(1) : whole(x));
+// A figure in the table of what uses the oil: the server's own, to the last digit it gives,
+// so that the lines add up to the whole tank as they are shown.
+const exact = (x) => x.toFixed(2).replace(/\B(?=(\d{3})+\.)/g, ",");
+export const cellLitres = (c) => (c?.litres == null ? NONE : `${exact(c.litres)} L`);
+export const cellCost = (c, currency) => (c?.cost == null ? "" : money(c.cost, currency));
 export const days = (n) => (n === 1 ? "1 day" : `${whole(n)} days`);
 
 export function money(x, currency = "GBP") {
@@ -63,7 +68,7 @@ const range = (low, high) => {
 
 // The days left, as the view's headline: { main, detail, kind }. `kind` is the state,
 // for tests and the House view's line.
-export function headline(t) {
+export function headline(t, oil) {
   if (t.level_litres == null) {
     if (t.fault) return { kind: "none", main: "Radiate can't work out the oil figures.", detail: "" };
     return t.measured_since
@@ -109,11 +114,11 @@ export function headline(t) {
   }
   const between = range(low, high);
   const main = `About ${days(mid)} of oil left${between ? `, ${between}` : ""}.`;
-  return { kind: t.stale ? "stale" : t.use_rate ?? "measured", main, detail: rateText(t) };
+  return { kind: t.stale ? "stale" : t.use_rate ?? "measured", main, detail: rateText(t, oil) };
 }
 
 // Where the rate behind the days left came from.
-export function rateText(t) {
+export function rateText(t, oil) {
   const use = t.measured_use ?? {};
   if (t.fault && t.age_s != null) return `The last good figures, from the level read ${ageText(t.age_s)}.`;
   if (t.stale && t.age_s != null) return `Counted down from the last level, read ${ageText(t.age_s)}.`;
@@ -124,7 +129,7 @@ export function rateText(t) {
       return `Based on how fast the tank fell over ${days(use.days)}.`;
     case "expected":
       return t.shares?.other_on === false
-        ? `Counts the boiler only, as the ${inSentence(t.shares.other_name ?? "other use")} is off. An estimate until the tank shows it.`
+        ? `Counts the boiler only, as ${allOff(t, oil)} off. An estimate until the tank shows it.`
         : "An estimate from the boiler's usual use and what else is on the tank. The tank hasn't shown it yet.";
     case "nozzle":
     case "learned":
@@ -132,6 +137,13 @@ export function rateText(t) {
     default:
       return "";
   }
+}
+
+// "the range cooker is", or "the range cooker and garage heater are", for a sentence.
+function allOff(t, oil) {
+  const names = (oil?.appliances ?? []).map((a) => inSentence(a.name));
+  if (names.length < 2) return `the ${names[0] ?? inSentence(t.shares.other_name ?? "other use")} is`;
+  return `the ${names.slice(0, -1).join(", ")} and ${names.at(-1)} are`;
 }
 
 // The daily fall of the tank, in words: measured, so its range is the tank's own.
@@ -218,14 +230,20 @@ export function useRows(t, oil) {
   return { rows, total: rows.length > 1 ? total : null, split, unnamed };
 }
 
-// The daily use as shares of a bar: [{ id, kind, name, litres, share }]. Empty with
-// fewer than two parts, when a bar would say nothing.
+// The daily use as shares of a bar: [{ id, kind, name, litres, share, percent }]. Empty
+// with fewer than two parts, when a bar would say nothing. The percentages are whole and
+// make 100: those rounded down by the most take what is left over.
 export function shares(table) {
   const parts = table.rows
     .map((r) => ({ id: r.id, kind: r.kind, name: r.name, litres: r.cells[0]?.litres ?? 0 }))
     .filter((p) => p.litres > 0);
   const sum = parts.reduce((a, p) => a + p.litres, 0);
-  return parts.length < 2 ? [] : parts.map((p) => ({ ...p, share: p.litres / sum }));
+  if (parts.length < 2) return [];
+  const out = parts.map((p) => ({ ...p, share: p.litres / sum, percent: Math.floor((100 * p.litres) / sum) }));
+  const spare = 100 - out.reduce((a, p) => a + p.percent, 0);
+  const cut = (p) => 100 * p.share - p.percent;
+  for (const p of [...out].sort((a, b) => cut(b) - cut(a)).slice(0, spare)) p.percent += 1;
+  return out;
 }
 
 // What the table leaves out, as [text, link, link text] lines.

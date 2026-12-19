@@ -70,7 +70,11 @@ async def test_a_tank_last_read_long_ago_leaves_out_days_before_the_window():
     assert days[-1]["day"] == date.fromordinal(rt.tank.days[-1].day).isoformat()
 
 
-@pytest.mark.parametrize("query", ["0", "-1", str(DAYS_KEPT + 1), "1e3", "ten", "7.5", "9" * 5000])
+@pytest.mark.parametrize(
+    "query",
+    ["0", "-1", str(DAYS_KEPT + 1), "1e3", "ten", "7.5", "9" * 5000]
+    + ["%20%2B7%20", "%2B7", "7%20", "7%0A", "1_0", "007", "%EF%BC%97", "%D9%A7"],
+)
 async def test_bad_spans(query):
     with pytest.raises(RequestError) as err:
         levels(await settled(), f"?days={query}")

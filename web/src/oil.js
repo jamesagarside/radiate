@@ -8,7 +8,7 @@
 import { html, nothing, render as draw } from "lit";
 import { classMap } from "lit/directives/class-map.js";
 import {
-  boilerOnly, chartSvg, headline, houseLine, inSentence, levelText, litres, money, notes, offered, offText, pointText,
+  boilerOnly, cellCost, cellLitres, chartSvg, headline, houseLine, inSentence, levelText, notes, offered, offText, pointText,
   points, refillRows, dayDate, shares, tableNotes, tableRows, trendText, useRows, useText, whole, NONE,
 } from "./oil-words.js";
 
@@ -27,6 +27,8 @@ export function createOil({ transport, isAuthError, onAuth, pendingValue, change
   let failed = false;
   let timer = null;
   let loading = false;
+  let again = false; // asked for the levels while they were loading
+  let fault = null; // whether the tank figures could be worked out, as of the last state
   let list = [];
   let drawn = ""; // the chart last drawn: its points and width
   let active = null; // the day with the tab stop
@@ -43,7 +45,7 @@ export function createOil({ transport, isAuthError, onAuth, pendingValue, change
     <div><dt>${label}</dt><dd><span class="stat-value">${value}</span>${sub ? html`<span class="stat-sub">${sub}</span>` : nothing}</dd></div>`;
 
   function levelCard(t, oil) {
-    const h = headline(t);
+    const h = headline(t, oil);
     const only = boilerOnly(t, oil);
     const full = t.capacity_litres && t.level_litres != null ? Math.min(100, Math.round((100 * t.level_litres) / t.capacity_litres)) : null;
     const left = h.pair
@@ -68,8 +70,8 @@ export function createOil({ transport, isAuthError, onAuth, pendingValue, change
   };
 
   const cell = (c, currency) => html`
-    <td><span class="oil-litres">${c?.litres == null ? NONE : `${litres(c.litres)} L`}</span>
-      ${c?.cost == null ? nothing : html`<span class="oil-cost">${money(c.cost, currency)}</span>`}</td>`;
+    <td><span class="oil-litres">${cellLitres(c)}</span>
+      ${c?.cost == null ? nothing : html`<span class="oil-cost">${cellCost(c, currency).replace(/\u00a0/g, " ")}</span>`}</td>`;
 
   function row(r, currency) {
     return html`
@@ -89,7 +91,7 @@ export function createOil({ transport, isAuthError, onAuth, pendingValue, change
     return html`
       <p class="oil-use">${useText(t)}</p>
       ${parts.length ? html`
-        <div class="oil-bar" role="img" aria-label=${`Of each day's oil: ${parts.map((p) => `${inSentence(p.name)} ${Math.round(100 * p.share)}%`).join(", ")}`}>
+        <div class="oil-bar" role="img" aria-label=${`Of each day's oil: ${parts.map((p) => `${inSentence(p.name)} ${p.percent}%`).join(", ")}`}>
           ${parts.map((p) => html`<span data-kind=${p.kind} style=${`flex-grow:${p.share.toFixed(4)}`}></span>`)}
         </div>` : nothing}
       ${table.rows.length || table.total ? html`
@@ -111,18 +113,27 @@ export function createOil({ transport, isAuthError, onAuth, pendingValue, change
     const why = lockText("household");
     const left = p.busy ? "" : offText(a, t, oil);
     const name = inSentence(a.name);
-    const hint = `oil-hint-${a.id}`;
+    // The hint slot is what the switch inside <wa-switch> is described by. An attribute
+    // on the element itself never reaches it.
     return html`
       <div class="oil-switch">
-        <div class="oil-switch-row">
-          <wa-switch .checked=${on} ?disabled=${Boolean(why)} ?data-locked=${Boolean(why)} aria-busy=${String(p.busy)}
-            aria-describedby=${hint} @change=${(e) => set(a, e.target.checked)}>${a.name} ${on ? "on" : "off"}</wa-switch>
-          ${why ? html`<wa-tag size="s" class="lock-tag">${why}</wa-tag>` : nothing}
-          ${left ? html`<span class="oil-off-days">${left}</span>` : nothing}
-        </div>
-        <p class="help-line" id=${hint}>Radiate can't switch the ${name}. Change this when you turn it ${on ? "off" : "on"}, so Radiate knows whether to expect it to use oil.</p>
+        <wa-switch with-hint .checked=${on} ?disabled=${Boolean(why)} ?data-locked=${Boolean(why)} ?data-busy=${p.busy}
+          @change=${(e) => set(a, e.target.checked)}>${a.name} in use
+          <span slot="hint" class="oil-hint">
+            ${why ? html`<wa-tag size="s" class="lock-tag">${why}</wa-tag>` : nothing}
+            ${left ? html`<span class="oil-off-days">${left}</span>` : nothing}
+            <span class="help-line">Radiate can't switch the ${name}. Change this when you turn it ${on ? "off" : "on"}, so Radiate knows whether to expect it to use oil.</span>
+          </span></wa-switch>
         ${p.error ? html`<p class="error-line" role="alert">${p.error}</p>` : nothing}
       </div>`;
+  }
+
+  // Busy belongs on the switch itself, inside <wa-switch>.
+  async function tieBusy() {
+    for (const sw of $("oil-uses").querySelectorAll(".oil-switch wa-switch")) {
+      await sw.updateComplete;
+      sw.input?.setAttribute("aria-busy", String("busy" in sw.dataset));
+    }
   }
 
   function set(a, on) {
@@ -155,18 +166,22 @@ export function createOil({ transport, isAuthError, onAuth, pendingValue, change
 
   function render(s) {
     state = s;
+    const was = fault;
+    fault = Boolean(s.oil_tank?.fault);
+    if (open && was !== null && was !== fault) load(); // a fault hides the daily levels
     const line = offered(s) ? houseLine(s) : "";
     $("oil-line").hidden = !line;
     if ($("oil-line-link").textContent !== line) $("oil-line-link").textContent = line;
     if (!open || !offered(s)) return;
     const t = s.oil_tank, oil = s.oil;
-    const h = headline(t);
+    const h = headline(t, oil);
     $("oil").dataset.state = h.kind;
     setText("oil-headline", h.main);
     setText("oil-detail", h.detail);
     draw(html`${notes(s).map(noteRow)}`, $("oil-notes"));
     draw(levelCard(t, oil), $("oil-level"));
     draw(useCard(t, oil), $("oil-uses"));
+    tieBusy();
     draw(refills(t), $("oil-refills"));
     drawChart();
   }
@@ -245,8 +260,9 @@ export function createOil({ transport, isAuthError, onAuth, pendingValue, change
   }
 
   async function load() {
-    if (loading) return;
+    if (loading) { again = true; return; }
     loading = true;
+    again = false;
     try {
       levels = (await transport.get("oil-tank/levels")).days;
       failed = false;
@@ -257,6 +273,7 @@ export function createOil({ transport, isAuthError, onAuth, pendingValue, change
     loading = false;
     clearTimeout(timer);
     if (!open) return;
+    if (again) return load();
     timer = setTimeout(load, failed ? RETRY_MS : LEVELS_MS);
     if (state) drawChart();
   }

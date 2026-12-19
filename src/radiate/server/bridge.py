@@ -246,11 +246,9 @@ LEVEL_DAYS = 60
 def oil_tank_levels(rt: Runtime, query: dict) -> dict:
     """The tank's level on each closed day, oldest first, for a chart. `days` is how many
     days back to go: 60 unless asked, and at most the 120 the tank keeps."""
-    asked = query.get("days") or LEVEL_DAYS
-    try:
-        days = int(asked)
-    except ValueError:
-        days = 0
+    asked = str(query.get("days") or LEVEL_DAYS)
+    # int() would also take " +7 ", "1_0" and digits of other scripts.
+    days = int(asked) if re.fullmatch(r"[1-9][0-9]{0,2}", asked) else 0
     if not 1 <= days <= DAYS_KEPT:
         raise RequestError(400, f"days must be a whole number from 1 to {DAYS_KEPT}")
     return {"days": rt.oil_tank_levels(days)}

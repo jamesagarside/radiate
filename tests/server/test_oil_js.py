@@ -7,6 +7,7 @@ import json
 import re
 import shutil
 import subprocess
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -30,13 +31,15 @@ console.log(JSON.stringify(JSON.parse(input).map(({ state, levels }) => {
   const svg = list.length ? m.chartSvg(list, { width: 340, height: 190 }) : "";
   return {
     offered: m.offered(state),
-    headline: m.headline(t),
+    headline: m.headline(t, oil),
     line: m.houseLine(state),
     level: m.levelText(t),
     use: m.useText(t),
     off: oil?.appliances.length ? m.offText(oil.appliances[0], t, oil) : "",
     boilerOnly: oil ? m.boilerOnly(t, oil) : null,
     table,
+    shown: [...table.rows, ...(table.total ? [table.total] : [])].map((r) =>
+      r.cells.map((c) => [m.cellLitres(c), m.cellCost(c, "GBP")])),
     shares: m.shares(table),
     tableNotes: m.tableNotes(t, oil, table),
     notes: m.notes(state),
@@ -159,6 +162,74 @@ def test_the_boiler_and_the_cooker_add_up_to_the_tank(bodies, shown):
     names = [r["name"] for r in shown["measured"]["table"]["rows"]]
     assert names == ["Boiler", "Range cooker"]
     assert sum(p["share"] for p in shown["measured"]["shares"]) == pytest.approx(1)
+
+
+def number(text: str) -> Decimal | None:
+    found = re.sub(r"[^\d.]", "", text)
+    return Decimal(found) if found else None
+
+
+@pytest.mark.parametrize("name", STATES)
+def test_what_the_table_shows_adds_up_to_the_total_it_shows(shown, name):
+    """As text, to the last digit: litres and costs, a day, today and this month."""
+    found = shown[name]
+    if found["table"]["total"] is None or not found["table"]["rows"]:
+        assert name == "no_metering"  # the only state with nothing to add up
+        return
+    *rows, total = found["shown"]
+    added = 0
+    for period in range(3):
+        for kind in range(2):
+            whole = number(total[period][kind])
+            if whole is None:
+                continue  # a part isn't known, so neither is the total
+            parts = [number(r[period][kind]) or 0 for r in rows]
+            assert sum(parts) == whole, (period, kind, parts, whole)
+            added += 1
+    assert added >= 2
+
+
+@pytest.mark.parametrize("name", STATES)
+def test_the_table_shows_the_servers_own_figures(bodies, shown, name):
+    oil = bodies[name]["state"]["oil"]
+    total = shown[name]["shown"][-1]
+    for i, period in enumerate(("per_day", "today", "month")):
+        litres = oil[period]["tank"]["litres"]
+        assert number(total[i][0]) == (None if litres is None else Decimal(f"{litres:.2f}"))
+
+
+@pytest.mark.parametrize("name", STATES)
+def test_the_share_bars_percentages_add_up(shown, name):
+    parts = shown[name]["shares"]
+    if parts:
+        assert sum(p["percent"] for p in parts) == 100
+        assert all(abs(p["percent"] - 100 * p["share"]) < 1 for p in parts)
+
+
+def test_three_equal_shares_still_make_a_hundred(bodies, tmp_path):
+    body = copy.deepcopy(bodies["unexplained"])
+    day = body["state"]["oil"]["per_day"]
+    for part in (day["boiler"], *day["appliances"].values(), day["unexplained"]):
+        part["litres"] = 5.0
+    (found,) = run([body], tmp_path)
+    assert sorted(p["percent"] for p in found["shares"]) == [33, 33, 34]
+
+
+def test_two_appliances_that_are_both_off(bodies, tmp_path):
+    body = copy.deepcopy(bodies["appliance_off"])
+    apps = body["state"]["oil"]["appliances"]
+    apps.append({**apps[0], "id": "heater", "name": "Garage heater"})
+    body["state"]["oil_tank"]["shares"]["other_name"] = "Range cooker and Garage heater"
+    (found,) = run([body], tmp_path)
+    detail = found["headline"]["detail"]
+    assert detail.startswith(
+        "Counts the boiler only, as the range cooker and garage heater are off."
+    )
+    # One appliance with "and" in its name is still one.
+    apps.pop()
+    apps[0]["name"] = body["state"]["oil_tank"]["shares"]["other_name"] = "Oven and hob"
+    (found,) = run([body], tmp_path)
+    assert "as the oven and hob is off." in found["headline"]["detail"]
 
 
 def test_every_line_of_the_table_says_what_it_covers_and_how_it_is_known(shown):
