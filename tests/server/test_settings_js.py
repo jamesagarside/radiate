@@ -43,6 +43,16 @@ console.log(JSON.stringify({
     list: m.parseInput(by["store.windows"], "06:00-07:00, 17:00-18:00"),
     secret: m.parseInput(by["mqtt.password"], ""),
   },
+  items: {
+    text: m.valueText(by["tank.appliances"], [{name: "Range cooker"}, {name: "Workshop heater"}]),
+    none: m.itemsValue(by["tank.appliances"], []),
+    clean: m.itemsValue(by["tank.appliances"], [
+      {room: null, rated_l_per_week: 40, name: "Range cooker", kind: "range_cooker"}]),
+    keys: [{}, {rated_l_per_day: 5}].map(
+      (item) => m.itemFields(by["tank.appliances"], item).map((k) => k.key)),
+    found: [{id: "range_cooker", name: "New name"}, {name: "Range cooker"}, {name: "Other"}].map(
+      (item) => m.applianceOf(item, [{id: "range_cooker", name: "Range cooker"}])?.id ?? null),
+  },
   saved: [m.savedText(["a"], []), m.savedText([], ["b"]), m.savedText(["a"], ["b"])],
 }));
 """
@@ -102,5 +112,15 @@ def test_words_for_the_demo(tmp_path):
         "Saved. Restart Radiate to use it.",
         "Saved. Some changes are in use now; restart Radiate for the rest.",
     ]
+    assert out["items"] == {
+        "text": "Range cooker and Workshop heater",
+        "none": None,
+        "clean": [{"name": "Range cooker", "kind": "range_cooker", "rated_l_per_week": 40}],
+        "keys": [
+            ["name", "room", "rated_l_per_week", "efficiency"],
+            ["name", "room", "rated_l_per_day", "efficiency"],
+        ],
+        "found": ["range_cooker", "range_cooker", None],
+    }
     for text in [*out["help"].values(), *out["source"].values(), *out["revert"].values()]:
         assert not DASHES.search(text)

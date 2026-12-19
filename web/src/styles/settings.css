@@ -65,6 +65,23 @@ body[data-auth="needed"] .settings-view { display: none; }
 .st-use { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; width: 100%; }
 .st-use-part { display: grid; gap: 2px; min-width: 0; }
 .st-use-part label { font-size: 0.78rem; color: var(--wa-color-text-quiet); }
+/* A list of things, such as the oil appliances: the full width, a box for each. */
+.st-field[data-kind="items"] {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "head" "help" "warn" "control" "file" "error";
+}
+.st-items { display: grid; gap: 12px; width: 100%; justify-items: start; padding-top: 6px; }
+.st-item {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 14px 20px;
+  width: 100%; min-width: 0; margin: 0; padding: 10px 14px 14px; align-items: start;
+  border: 1px solid var(--wa-color-surface-border); border-radius: var(--wa-border-radius-m);
+}
+.st-item legend { padding: 0 6px; margin-left: -6px; font-weight: 600; font-size: 0.88rem; }
+.st-item-part { display: flex; flex-direction: column; align-items: stretch; gap: 3px; min-width: 0; }
+.st-item-part > * { margin-block: 0; }
+.st-item-part > input.num { align-self: start; }
+.st-item-part label { font-size: 0.84rem; font-weight: 600; }
+.st-item wa-switch, .st-item .st-actions { grid-column: 1 / -1; }
 
 /* Save, cancel and go back to the house file, then the result in words. */
 .st-foot { display: grid; gap: 8px; padding-top: 14px; }

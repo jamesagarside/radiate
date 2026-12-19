@@ -62,6 +62,8 @@ export function valueText(f, value) {
       return `Weekdays ${word(value.weekdays).toLowerCase()}, weekend ${word(value.weekend).toLowerCase()}`;
     case "choice":
       return word(value);
+    case "items":
+      return value.length ? names(value.map((v) => v.name ?? v.id ?? "")) : "–";
     default:
       return String(value);
   }
@@ -136,6 +138,28 @@ export function parseInput(f, raw) {
       return raw;
   }
 }
+
+// A list of objects (f.fields says which keys) as the API takes it: only the keys that
+// hold something, always in the same order. Null when the list is empty.
+export function itemsValue(f, items) {
+  const out = (items ?? []).map((item) => Object.fromEntries(
+    f.fields.map((k) => [k.key, item[k.key]]).filter(([, v]) => v != null && v !== ""),
+  ));
+  return out.length ? out : null;
+}
+
+// Which keys of an item get a control: not its ID, which never changes, nor a choice of
+// one. The rated use a day shows only where the house file uses it.
+export function itemFields(f, item) {
+  return f.fields.filter((k) => k.key !== "id"
+    && !(k.kind === "choice" && !k.optional && k.choices.length < 2)
+    && !(k.key === "rated_l_per_day" && item[k.key] == null)
+    && !(k.key === "rated_l_per_week" && item.rated_l_per_day != null));
+}
+
+// The oil appliance in `state` that a saved item is, or undefined for a new one.
+export const applianceOf = (item, appliances) =>
+  appliances.find((a) => (item.id ? a.id === item.id : a.name === item.name));
 
 const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
@@ -219,7 +243,7 @@ function select(id, options, value, onChange, describedBy) {
 }
 
 // The input for one setting, and how to read it back.
-function control(f, id, describedBy, onChange) {
+function control(f, id, describedBy, onChange, ctx) {
   const value = current(f);
   if (f.kind === "bool") {
     const opts = [[true, "On"], [false, "Off"]];
@@ -252,6 +276,7 @@ function control(f, id, describedBy, onChange) {
     };
     return { node: wrap, get, focus: () => parts[0].focus() };
   }
+  if (f.kind === "items") return itemsControl(f, id, describedBy, onChange, ctx);
   const input = el("input", { id, "aria-describedby": describedBy, autocomplete: "off", spellcheck: "false" });
   if (f.kind === "number" || f.kind === "integer") {
     input.type = "text";
@@ -277,6 +302,94 @@ function control(f, id, describedBy, onChange) {
   return { node, get: () => parseInput(f, input.value), focus: () => input.focus(), input };
 }
 
+// A list of things, such as the oil appliances: a box for each, with its own inputs, a
+// button to remove it and one to add another. `ctx` has the rooms' names, the appliances
+// as Radiate counts them, and `setAppliance(appliance, on)`.
+const ITEMS_MAX = 5;
+function itemsControl(f, id, describedBy, onChange, ctx) {
+  const wrap = el("div", { class: "st-items", role: "group", id, "aria-describedby": describedBy });
+  const add = el("button", { type: "button", class: "btn", id: `${id}-add`, text: "Add an appliance" });
+  let rows = (current(f) ?? []).map((item) => ({ item, saved: applianceOf(item, ctx.appliances) }));
+
+  const read = (row) => {
+    const item = { ...row.item };
+    for (const [k, input] of row.inputs ?? []) item[k.key] = parseInput(k, input.value);
+    // A new name keeps the ID, and with it whether it is on and its Home Assistant entities.
+    if (!item.id && row.saved && item.name !== row.saved.name) item.id = row.saved.id;
+    return item;
+  };
+
+  const draw = () => {
+    wrap.replaceChildren(...rows.map(box), add);
+    add.hidden = rows.length >= ITEMS_MAX;
+  };
+
+  function box(row, i) {
+    const title = row.item.name || "New appliance";
+    const node = el("fieldset", { class: "st-item" }, el("legend", { text: title }));
+    row.inputs = itemFields(f, row.item).map((k) => {
+      const kid = domId(`${f.path}[${i}].${k.key}`);
+      const value = row.item[k.key] ?? "";
+      let input;
+      if (k.kind === "choice") {
+        input = select(kid, [["", "Not set"], ...k.choices.map((c) => [c, ctx.rooms.get(c) ?? word(c)])], value, onChange, `${kid}-help`);
+      } else {
+        const number = k.kind === "number";
+        input = el("input", { id: kid, type: "text", class: number ? "num" : null, autocomplete: "off", "aria-describedby": `${kid}-help` });
+        if (number) input.inputMode = "decimal";
+        if (k.default != null) input.placeholder = String(k.default);
+        input.value = String(value);
+        input.addEventListener("input", onChange);
+      }
+      node.append(el("div", { class: "st-item-part" },
+        el("label", { for: kid, text: k.label }),
+        k.unit ? el("span", { class: "unit" }, input, el("span", { text: k.unit })) : input,
+        el("p", { class: "field-help", id: `${kid}-help`, text: k.help }),
+        el("p", { class: "field-error", id: `${kid}-err`, hidden: true })));
+      return [k, input];
+    });
+    if (row.saved) node.append(onSwitch(row.saved));
+    const remove = el("button", { type: "button", class: "link", text: `Remove ${title}` });
+    remove.addEventListener("click", () => {
+      rows = rows.filter((r) => r !== row).map((r) => ({ ...r, item: read(r) }));
+      draw();
+      onChange();
+      (wrap.querySelector("input") ?? add).focus();
+    });
+    node.append(el("div", { class: "st-actions" }, remove));
+    return node;
+  }
+
+  // Off or on is not a setting: it counts from now, so it is sent straight away.
+  function onSwitch(a) {
+    const s = document.createElement("wa-switch");
+    s.setAttribute("size", "s");
+    s.setAttribute("hint", "Radiate can't switch it. Turn this off when you turn the appliance off, so Radiate stops expecting it to use oil.");
+    s.textContent = `${a.name} in use`;
+    s.checked = a.on;
+    s.addEventListener("change", async () => {
+      const on = s.checked;
+      const focused = document.activeElement === s;
+      s.disabled = true;
+      if (await ctx.setAppliance(a, on)) a.on = on;
+      else s.checked = a.on;
+      s.disabled = false;
+      await s.updateComplete;
+      if (focused) s.focus(); // a disabled control loses it
+    });
+    return s;
+  }
+
+  add.addEventListener("click", () => {
+    rows = [...rows.map((r) => ({ ...r, item: read(r) })), { item: { kind: f.fields.find((k) => k.key === "kind")?.default } }];
+    draw();
+    onChange();
+    document.getElementById(domId(`${f.path}[${rows.length - 1}].name`))?.focus();
+  });
+  draw();
+  return { node: wrap, get: () => itemsValue(f, rows.map(read)), focus: () => (wrap.querySelector("input") ?? add).focus() };
+}
+
 // `moreSections` lists sections drawn outside this module, after the house file's
 // (the Security log), as [{ id, title }] for the contents. Each one's heading is
 // `s-<id>-h`, so #settings/<id> reaches it as it does the others.
@@ -289,6 +402,8 @@ export function createSettings({ transport, isAuthError, onAuth, onOpenSetup, on
   let pendingFocus = null;
   let allConfirm = false;
   const labels = new Map(); // path -> "Lounge: Name"
+  const roomNames = new Map(); // room id -> its name
+  let appliances = []; // the oil appliances in `state`: id, name and whether each is on
 
   const call = async (method, path, body) => {
     try {
@@ -303,7 +418,7 @@ export function createSettings({ transport, isAuthError, onAuth, onOpenSetup, on
     if (loading) return;
     loading = true;
     try {
-      const res = await call("GET", "settings/config");
+      const [res] = await Promise.all([call("GET", "settings/config"), loadAppliances()]);
       if (res.status === 200) {
         view = res.body;
         render();
@@ -315,8 +430,36 @@ export function createSettings({ transport, isAuthError, onAuth, onOpenSetup, on
     }
   }
 
+  // Without them the settings still work; only the on and off switches are left out.
+  async function loadAppliances() {
+    try {
+      const res = await call("GET", "state");
+      if (res.status === 200) appliances = res.body.oil?.appliances ?? [];
+    } catch {
+      appliances = [];
+    }
+  }
+
+  async function setAppliance(a, on, key) {
+    let text = `${a.name} is ${on ? "on" : "off"}. Saved.`;
+    let ok = false;
+    try {
+      ok = (await call("POST", `appliances/${encodeURIComponent(a.id)}`, { on })).status === 200;
+    } catch {
+      // Said below.
+    }
+    if (!ok) text = "Not saved. Check the connection and try again.";
+    const status = document.getElementById(`${domId(key)}-status`);
+    if (status) {
+      status.textContent = text;
+      status.dataset.kind = ok ? "" : "error";
+    }
+    return ok;
+  }
+
+  // An item's path, `tank.appliances[0].room`, goes by the name of its list.
   function label(path) {
-    return labels.get(path) ?? path;
+    return labels.get(path) ?? labels.get(path.replace(/\[.*$/, "")) ?? path;
   }
 
   // --- drawing ----------------------------------------------------------------------
@@ -325,6 +468,7 @@ export function createSettings({ transport, isAuthError, onAuth, onOpenSetup, on
     labels.clear();
     for (const sec of view.sections) {
       for (const f of sec.fields ?? []) labels.set(f.path, f.label);
+      for (const r of sec.rooms ?? []) roomNames.set(r.id, r.name);
       for (const r of sec.rooms ?? []) for (const f of r.fields) labels.set(f.path, `${r.name} ${f.label.toLowerCase()}`);
     }
     const saved = view.saved.length;
@@ -449,6 +593,7 @@ export function createSettings({ transport, isAuthError, onAuth, onOpenSetup, on
       const c = controls.get(f.path);
       if (!c) return false;
       const v = c.get();
+      if (f.kind === "items") return !same(v, itemsValue(f, current(f)));
       return f.secret ? v !== undefined : !same(v, current(f));
     });
     const changed = () => {
@@ -460,7 +605,8 @@ export function createSettings({ transport, isAuthError, onAuth, onOpenSetup, on
       confirmBox.hidden = true;
     };
 
-    for (const f of fields) form.append(row(f, controls, changed));
+    const ctx = { rooms: roomNames, appliances, setAppliance: (a, on) => setAppliance(a, on, key) };
+    for (const f of fields) form.append(row(f, controls, changed, ctx));
 
     cancel.addEventListener("click", () => {
       notes.delete(key);
@@ -493,11 +639,12 @@ export function createSettings({ transport, isAuthError, onAuth, onOpenSetup, on
     return wrap;
   }
 
-  function row(f, controls, changed) {
+  function row(f, controls, changed, ctx) {
     const id = domId(f.path);
-    const node = el("div", { class: "st-field", "data-source": f.source });
+    const grouped = f.kind === "bool" || f.kind === "use" || f.kind === "items"; // no single input
+    const node = el("div", { class: "st-field", "data-source": f.source, "data-kind": f.kind });
     const head = el("div", { class: "st-head" });
-    const lab = f.kind === "bool" || f.kind === "use"
+    const lab = grouped
       ? el("span", { class: "st-label", id: `${id}-label`, text: f.label })
       : el("label", { class: "st-label", for: id, text: f.label });
     head.append(lab, el("span", { class: "st-src", "data-source": f.source, text: sourceText(f) }));
@@ -514,8 +661,8 @@ export function createSettings({ transport, isAuthError, onAuth, onOpenSetup, on
     } else if (!f.editable) {
       body.append(el("p", { class: "st-fixed" }, el("code", { text: valueText(f, f.value) }), document.createTextNode(" Only the house file sets this.")));
     } else {
-      const c = control(f, id, f.warning ? `${helpId} ${warnId} ${errId}` : `${helpId} ${errId}`, changed);
-      if (f.kind === "bool" || f.kind === "use") c.node.setAttribute("aria-labelledby", `${id}-label`);
+      const c = control(f, id, f.warning ? `${helpId} ${warnId} ${errId}` : `${helpId} ${errId}`, changed, ctx);
+      if (grouped) c.node.setAttribute("aria-labelledby", `${id}-label`);
       controls.set(f.path, c);
       body.append(c.node);
     }
@@ -594,6 +741,7 @@ export function createSettings({ transport, isAuthError, onAuth, onOpenSetup, on
         button.disabled = false;
         return;
       }
+      if ("tank.appliances" in values) await loadAppliances();
       done(key, res.body, savedText(res.body.applied ?? [], res.body.restart ?? []));
     } catch {
       const status = form.querySelector(".st-status");
@@ -628,6 +776,7 @@ export function createSettings({ transport, isAuthError, onAuth, onOpenSetup, on
           return;
         }
         allConfirm = false;
+        await loadAppliances();
         done(key, res.body, "Back to the house file.");
       } catch {
         button.disabled = false;
