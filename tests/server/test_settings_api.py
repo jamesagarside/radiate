@@ -401,3 +401,12 @@ def test_demo_settings_live_in_memory():
     assert r["status"] == 409
     r = json.loads(s.request("DELETE", "settings/config"))
     assert r["status"] == 200 and s.rt.cfg.boiler.min_burn_s == 480
+
+
+def test_a_nozzle_rating_in_gallons_is_flagged_but_saved(tmp_path):
+    rt = runtime(tmp_path)
+    view = handle(rt, "GET", "settings/config", None)
+    assert field(view, "boiler.nozzle_lph")["warning"] is None
+    view = put(rt, {"boiler.nozzle_lph": 0.35})
+    f = field(view.get("settings", view), "boiler.nozzle_lph")
+    assert f["value"] == 0.35 and "US gal/h" in f["warning"]

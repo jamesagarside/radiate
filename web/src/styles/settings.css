@@ -27,7 +27,7 @@ body[data-auth="needed"] .settings-view { display: none; }
    stacked on a phone. Thin rules between rows. */
 .st-field {
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 18rem); gap: 4px 20px;
-  grid-template-areas: "head control" "help control" "file control" "error error";
+  grid-template-areas: "head control" "help control" "warn control" "file control" "error error";
   padding: 12px 0; border-bottom: 1px solid var(--wa-color-surface-border); align-items: start;
 }
 .st-head { grid-area: head; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-width: 0; }
@@ -36,6 +36,8 @@ body[data-auth="needed"] .settings-view { display: none; }
 .st-control { grid-area: control; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .st-file { grid-area: file; font-size: 0.8rem; color: var(--wa-color-text-quiet); }
 .st-field .field-error { grid-area: error; }
+/* A value that is saved but looks like a mistake, such as a nozzle size in US gal/h. */
+.st-warn { grid-area: warn; margin: 0; max-width: 62ch; font-size: 0.84rem; font-weight: 600; color: var(--wa-color-warning-on-quiet); }
 .st-fixed { font-size: 0.85rem; color: var(--wa-color-text-quiet); }
 .st-fixed code { font-size: 0.82rem; color: var(--wa-color-text-normal); overflow-wrap: anywhere; }
 
@@ -146,7 +148,7 @@ body[data-auth="needed"] .settings-view { display: none; }
 @media (max-width: 640px) {
   .st-field {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-areas: "head" "help" "control" "file" "error";
+    grid-template-areas: "head" "help" "warn" "control" "file" "error";
   }
   .st-plate, .st-room, .sl-plate, .ha-plate { padding-inline: 14px; }
   .st-field[data-source="app"] { padding-left: 10px; margin-left: -10px; }

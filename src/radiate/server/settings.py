@@ -38,7 +38,13 @@ from radiate.config.settings import (
     room_ids,
     setting_for,
 )
-from radiate.config.site import ConfigError, SiteConfig, parse_household, parse_with_settings
+from radiate.config.site import (
+    ConfigError,
+    SiteConfig,
+    nozzle_warning,
+    parse_household,
+    parse_with_settings,
+)
 from radiate.export import telemetry
 
 from .runtime import Runtime
@@ -402,6 +408,9 @@ class SettingsEditor:
         out = field_view(sec, s, path, self.file_raw, self.saved, self.running, values[path])
         if path in self.locked:
             out["locked"] = self.locked[path]
+        if path == "boiler.nozzle_lph":
+            # Loads, but is probably a mistake: shown under the setting.
+            out["warning"] = nozzle_warning(values[path], values["boiler.output_kw"])
         return out
 
     @staticmethod
