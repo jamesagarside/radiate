@@ -111,3 +111,20 @@ def test_keys_round_trip_and_every_metric_is_well_formed():
         assert m.kind in ("gauge", "state", "level")
         assert m.scope in ("room", "house")
         assert "—" not in m.description and "–" not in m.description
+
+
+def test_shelly_burners_store_power_and_oil_level():
+    tele = {
+        "heating_burner": True,
+        "store_burner": False,
+        "heating_power_w": 181.04,
+        "store_power_w": 2.0,
+    }
+    observed = observed_values({}, tele, 0, 0, oil_litres=612.34)
+    v = tick_values(_tick(observed))
+    assert v["boiler.burner"] == 1 and v["store.burner"] == 0
+    assert v["boiler.power"] == 181.0 and v["store.power"] == 2.0
+    assert v["oil.level"] == 612.3
+    # Unproven metering, or no tank: no value, rather than 0.
+    empty = observed_values({}, {"heating_burner": None, "store_burner": None}, 0, 0)
+    assert not {"boiler.burner", "store.burner", "oil.level"} & set(tick_values(_tick(empty)))

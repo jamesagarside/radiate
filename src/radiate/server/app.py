@@ -288,8 +288,10 @@ def _rt(request: web.Request) -> Runtime:
     return request.app[RUNTIME]
 
 
-async def health(_: web.Request) -> web.Response:
-    return web.json_response({"ok": True})
+async def health(request: web.Request) -> web.Response:
+    """200 while the control loop runs, 503 once it has stalled, for a container's probe."""
+    body = _rt(request).health()
+    return web.json_response(body, status=200 if body["ok"] else 503)
 
 
 async def house(request: web.Request) -> web.Response:
