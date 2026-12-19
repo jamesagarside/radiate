@@ -641,6 +641,10 @@ class Tank:
             hours += h
         return [r for r in runs if r]
 
+    def stretches(self, cfg: TankConfig) -> list[Run]:
+        """The daily levels in stretches without a refill, a drop or a one-off step."""
+        return self._runs(self.resolution(cfg))
+
     def _levels(self, step: float) -> dict[int, float]:
         """The daily levels, without those of a sender that stood still and then turned
         out to be behind."""
@@ -847,6 +851,10 @@ class Tank:
         windows = [n for n in OTHER_RECENT_DAYS if n - 2 <= last - first]
         if not windows and last - first >= PROVISIONAL_DAYS:
             windows = [last - first]
+        if self.rise is not None and PROVISIONAL_DAYS <= last - self.rise.day < max(
+            windows, default=0
+        ):
+            windows = [last - self.rise.day]  # not the days before it
         found = None
         for days in windows:
             split = last - days

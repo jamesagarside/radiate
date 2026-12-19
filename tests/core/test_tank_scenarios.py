@@ -62,6 +62,7 @@ def simulate(
     off: tuple[float, float] | None = None,  # (from day, to day): the other use stops
     told: tuple[float, float] | None = None,  # when Radiate is told so; None: at once
     leak: Callable[[int], float] = lambda d: 0.0,  # litres a day besides
+    each: Callable[[Tank, dict, float, dict, list[dict]], None] | None = None,  # at a close
 ) -> dict[int, Closed]:
     """Days from 1, as they close. The sender reads every half hour to a whole centimetre,
     and Home Assistant repeats it every 15 minutes, for 21 days at the most."""
@@ -101,6 +102,8 @@ def simulate(
         tank.close_day(s, now, cfg)
         view = tank.view(now, history, nozzle, str, cfg)
         alerts = {a.code: a.message for a in tank.alerts(view, now)}
+        if each is not None:
+            each(tank, s, now, view, history)
         out[d + 1] = Closed(litres, json.loads(json.dumps(view)), alerts)
     return out
 
