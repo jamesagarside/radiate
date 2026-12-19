@@ -6,7 +6,9 @@ import signal
 import sqlite3
 import time
 
+import aiohttp
 import pytest
+from aiohttp import WSCloseCode
 from aiohttp.test_utils import TestClient, TestServer
 
 from radiate.cli import build_parser
@@ -15,6 +17,7 @@ from radiate.server import runtime as runtime_mod
 from radiate.server.app import create_app
 from radiate.server.demo import DemoDriver
 from radiate.server.runtime import Runtime
+from radiate.server.savings import DailyHistory
 from radiate.server.store import Store
 from radiate.sim.reference import house_config
 
@@ -96,6 +99,71 @@ async def test_a_closed_day_that_could_not_be_saved_is_saved_later(tmp_path, mon
     await rt.step()
     await rt.step()
     assert len(rt.daily.days()) == 1
+
+
+async def test_every_day_closed_while_the_disk_is_full_is_saved_later(tmp_path, monkeypatch):
+    rt = runtime(tmp_path)
+    put = rt.store.put
+
+    def full(*a, **kw):
+        raise sqlite3.OperationalError("disk full")
+
+    monkeypatch.setattr(rt.store, "put", full)
+    closed = []
+    while len(closed) < 2:
+        summary = (await rt.step()).day_summary
+        if summary is not None:
+            closed.append(summary["day"])
+    monkeypatch.setattr(rt.store, "put", put)
+    await rt.step()
+    assert [d["day"] for d in DailyHistory(rt.store).days()] == closed
+
+
+async def test_a_failing_tick_logs_its_traceback_once_an_hour(monkeypatch, caplog):
+    rt = runtime()
+    errors = [ValueError("a"), ValueError("b"), OSError("c"), ValueError("d")]
+    clock = [0.0]
+    monkeypatch.setattr(runtime_mod.time, "monotonic", lambda: clock[0])
+    for err in errors:
+        rt._tick_failed(err)
+    clock[0] = 3600.0
+    rt._tick_failed(ValueError("e"))
+    traced = [bool(r.exc_info) for r in caplog.records if "tick failed" in r.message]
+    assert traced == [True, False, True, False, True]
+    assert "(4 in a row): ValueError('d')" in caplog.text  # every failure still has a line
+
+
+async def test_open_streams_are_closed_when_the_server_stops():
+    """A browser tab must not hold the shutdown up until a container is killed."""
+    server = TestServer(create_app(runtime()))
+    await server.start_server()
+    async with aiohttp.ClientSession() as session:
+        ws = await session.ws_connect(server.make_url("/api/v1/stream"))
+        await ws.receive_json()
+        # One that never answers a close, too.
+        _, quiet = await asyncio.open_connection(server.host, server.port)
+        quiet.write(HANDSHAKE)
+        await quiet.drain()
+        await asyncio.sleep(0.1)
+        reading = asyncio.create_task(drain(ws))
+        started = time.monotonic()
+        await server.close()
+        assert time.monotonic() - started < 5
+        assert await reading == WSCloseCode.GOING_AWAY
+        quiet.close()
+
+
+HANDSHAKE = (
+    b"GET /api/v1/stream HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n"
+    b"Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
+    b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+)
+
+
+async def drain(ws) -> int | None:
+    async for _ in ws:
+        pass
+    return ws.close_code
 
 
 async def test_a_failing_tick_is_logged_and_the_loop_goes_on(monkeypatch, caplog):

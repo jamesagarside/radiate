@@ -93,6 +93,7 @@ LOG = logging.getLogger(__name__)
 INDEX_CHUNK = 200  # ticks the raw data index reads at a time while it catches up
 EXPORT_ERROR_LOG_S = 3600.0
 SAVE_ERROR_LOG_S = 3600.0
+TICK_ERROR_LOG_S = 3600.0  # a failing tick logs its traceback this often, per kind of error
 # Ticks, or saves, that must fail in a row before an alert says so: one locked database or
 # one bad reading is only logged.
 FAILURES_BEFORE_ALERT = 3
@@ -266,6 +267,7 @@ class Runtime:
     _loop_started_at: float | None = None
     _ticked_at: float | None = None
     _tick_failures: int = 0  # in a row
+    _tick_traced: dict[type, float] = field(default_factory=dict)  # error: last traceback
     _save_failures: int = 0  # ticks in a row with a save that failed
     _save_error_at: float | None = None
     # Saves that failed, by what they save, tried again each tick until they land.
@@ -1721,8 +1723,8 @@ class Runtime:
             started = time.monotonic()
             try:
                 await self.step()
-            except Exception:
-                self._tick_failed()
+            except Exception as err:
+                self._tick_failed(err)
             else:
                 if self._tick_failures >= FAILURES_BEFORE_ALERT:
                     LOG.info("control loop: working again")
@@ -1732,9 +1734,19 @@ class Runtime:
                 self._tick_failures = 0
             await asyncio.sleep(max(0.0, interval_s - (time.monotonic() - started)))
 
-    def _tick_failed(self) -> None:
+    def _tick_failed(self, err: Exception) -> None:
         self._tick_failures += 1
-        LOG.exception("control loop: tick failed (%d in a row)", self._tick_failures)
+        t = time.monotonic()
+        traced = self._tick_traced.get(type(err))
+        full = traced is None or t - traced >= TICK_ERROR_LOG_S
+        if full:
+            self._tick_traced[type(err)] = t
+        LOG.error(
+            "control loop: tick failed (%d in a row): %r",
+            self._tick_failures,
+            err,
+            exc_info=err if full else None,
+        )
         if self._tick_failures == FAILURES_BEFORE_ALERT:
             self._log(self.driver.clock(), LOOP_FAILED)
             self.telemetry_event(

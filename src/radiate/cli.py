@@ -10,9 +10,9 @@ import os
 import signal
 import sys
 
-# The longest to wait for open requests and streams to end when the server stops. The state
-# is saved before that, but a container is killed if stopping takes too long.
-SHUTDOWN_S = 5.0
+# How long to wait for open requests to end when the server stops, and again once they are
+# cancelled. The state is saved before that, but Docker kills a container after 10 seconds.
+SHUTDOWN_S = 2.0
 
 
 def _stop_on_sigterm() -> asyncio.Event:

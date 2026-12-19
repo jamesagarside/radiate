@@ -7,9 +7,10 @@ import contextlib
 import hmac
 import json
 import os
+import weakref
 from pathlib import Path
 
-from aiohttp import WSMsgType, web
+from aiohttp import WSCloseCode, WSMsgType, web
 
 from radiate.config.household import household_section
 from radiate.export import telemetry
@@ -30,6 +31,8 @@ TOKEN = web.AppKey("token", str)
 INGRESS_IP = web.AppKey("ingress_ip", str)
 SECURITY = web.AppKey("security", SecurityLog)
 PROXIES = web.AppKey("proxies", tuple)
+STREAMS = web.AppKey("streams", weakref.WeakSet)  # open WebSockets, to close on shutdown
+STREAM_CLOSE_S = 1.0  # how long a stopping server waits for clients to answer the close
 SUPERVISOR_INGRESS_IP = "172.30.32.2"
 _PKG_WEB = Path(__file__).resolve().parents[1] / "web"  # installed wheel
 _REPO_WEB = Path(__file__).resolve().parents[3] / "web"  # source checkout
@@ -667,6 +670,19 @@ async def scan_network(request: web.Request) -> web.Response:
         raise _http_error(err) from err
 
 
+async def _close_streams(app: web.Application) -> None:
+    """Tell every open stream the server is stopping. Otherwise each browser tab holds the
+    shutdown up until it times out, past the 10 seconds Docker allows."""
+    closing = [
+        asyncio.create_task(ws.close(code=WSCloseCode.GOING_AWAY, message=b"stopping"))
+        for ws in app[STREAMS]
+    ]
+    if closing:
+        _, late = await asyncio.wait(closing, timeout=STREAM_CLOSE_S)
+        for task in late:  # a client that doesn't answer is not waited for
+            task.cancel()
+
+
 async def stream(request: web.Request) -> web.WebSocketResponse:
     rt = _rt(request)
     ws = web.WebSocketResponse(heartbeat=30)
@@ -681,6 +697,7 @@ async def stream(request: web.Request) -> web.WebSocketResponse:
         _record_refused(request, _credential_error(request), "stream.refused")
         raise web.HTTPUnauthorized()
     await ws.prepare(request)
+    request.app[STREAMS].add(ws)
     token = request.app[TOKEN]
     if pending_auth:
         # With no token set there is nothing to wait for: only a session lets it in.
@@ -740,6 +757,8 @@ def create_app(
     (`auth.trusted_proxies`) say whose X-Forwarded-For the log believes with login off."""
     app = web.Application(middlewares=[auth])
     app[RUNTIME] = runtime
+    app[STREAMS] = weakref.WeakSet()
+    app.on_shutdown.append(_close_streams)
     app[TOKEN] = token
     app[INGRESS_IP] = ingress_ip
     security = security or getattr(runtime, "security", None) or SecurityLog.memory()
