@@ -51,6 +51,7 @@ from typing import Any
 from .types import Reason, TankConfig
 
 DAY_S = 86400.0
+LATEST_S = 32_503_680_000.0  # the year 3000: a saved time after it can't be right
 WINDOW_S = 24 * 3600  # the level is worked out over this long
 MIN_READINGS = 3  # fewer: no level yet
 STAND_S = WINDOW_S  # a reading stands for the level this long when no other follows
@@ -933,7 +934,7 @@ class Tank:
                 # With everything off it has to be more than the sensor's step can make of it.
                 seen = [p for r in runs if len(p := [q for q in r if q[0] >= split]) > 1]
                 span = sum(p[-1][0] - p[0][0] for p in seen)
-                up = (_fall(seen) - len(seen) * step) / span > _mean(burned) * lph
+                up = span > 0 and (_fall(seen) - len(seen) * step) / span > _mean(burned) * lph
             found = Other(now, usual, w * most, up)
             if found.up:
                 break
@@ -1367,12 +1368,14 @@ class Tank:
             source = data.get("source")
             tank = cls(
                 readings=sorted(
-                    (_num(a, 0.0), _num(v, 0.0)) for a, v in data.get("readings") or []
+                    (at, _num(v, 0.0))
+                    for a, v in data.get("readings") or []
+                    if (at := saved_time(a)) is not None
                 ),
                 source=None if source is None else str(source),
-                first_at=_num(data.get("first_at")),
+                first_at=saved_time(data.get("first_at")),
                 level=_num(data.get("level")),
-                level_at=_num(data.get("level_at")),
+                level_at=saved_time(data.get("level_at")),
                 steps=[_num(s, 0.0) for s in (data.get("steps") or [])[-STEPS_KEPT:]],
                 days=[days[d] for d in sorted(days)[-DAYS_KEPT:]],
                 refills=_jumps(data.get("refills"))[-JUMPS_KEPT:],
@@ -1409,6 +1412,8 @@ class Tank:
             tank._set_level(tank.readings[-1][0], limits(TankConfig()))
         if tank.level is None or tank.level_at is None:
             tank.level = tank.level_at = None
+        if tank.first_at is None and data.get("first_at") is not None and tank.days:
+            tank.first_at = (tank.days[0].day - EPOCH_DAY) * DAY_S
         return tank
 
 
@@ -1421,6 +1426,12 @@ def _num(v: Any, default: float | None = None, most: float | None = None) -> flo
     if not math.isfinite(v):
         raise ValueError("not a number")
     return v if most is None else min(max(v, 0.0), most)
+
+
+def saved_time(v: Any) -> float | None:
+    """A saved wall-clock time, or None for one that no clock gives."""
+    at = _num(v)
+    return at if at is not None and 0 <= at <= LATEST_S else None
 
 
 def _load_rise(saved: Any, last: int) -> Rise | None:
@@ -1832,8 +1843,9 @@ def _jumps(saved: Any) -> list[Jump]:
     found = []
     for at, before, after, *rest in saved or []:
         day, moved = (*rest, None, None)[:2]
-        numbers = (_num(v, 0.0) for v in (at, before, after))
-        found.append(Jump(*numbers, None if day is None else int(day), bool(moved)))
+        before, after = _num(before, 0.0), _num(after, 0.0)
+        if (at := saved_time(at)) is not None:
+            found.append(Jump(at, before, after, None if day is None else int(day), bool(moved)))
     return found
 
 
