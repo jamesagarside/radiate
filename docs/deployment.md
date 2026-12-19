@@ -331,11 +331,11 @@ The sidebar panel reaches Radiate through Home Assistant ingress, which signs th
 
 ### Discovery
 
-Each time it starts, the App announces itself to the Supervisor with its host name, port and token. If the [HACS integration](#hacs-integration) is installed, Home Assistant offers to add Radiate with those details.
+Each time it starts, the App waits until its server is listening, then announces itself to the Supervisor with its host name, port and token. If the [HACS integration](#hacs-integration) is installed, Home Assistant offers to add Radiate with those details.
 
 ## HACS integration
 
-The Home Assistant integration lives in its own repository, [radiate-ha](https://github.com/jamesagarside/radiate-ha), which lists its entities and services. It's a thin client of the server's API: it adds entities and services to Home Assistant but contains no control logic, so heating carries on if Home Assistant stops. It needs Home Assistant 2025.2 or later and [HACS](https://hacs.xyz/).
+The Home Assistant integration lives in its own repository, [radiate-ha](https://github.com/jamesagarside/radiate-ha), which lists its entities and services. It's a thin client of the server's API: it adds entities and services to Home Assistant but contains no control logic, so heating carries on if Home Assistant stops. It needs Home Assistant 2026.11 or later and [HACS](https://hacs.xyz/).
 
 1. In HACS, open the top-right menu, select **Custom repositories**, add `https://github.com/jamesagarside/radiate-ha` with the type **Integration**, then download **Radiate**.
 2. Restart Home Assistant.
@@ -535,7 +535,7 @@ A replay across a reset differs from then on, because the reset is not a recorde
 
 - From source: `git pull`, then run the `uv pip install` command again.
 - Docker: pull the new image (or `git pull` and `docker build -t radiate .`), then remove and recreate the container with the same volume.
-- Home Assistant App: the App version does not change with each commit yet, so Home Assistant won't offer updates. Select **Rebuild** on the App page to build it again from `main`.
+- Home Assistant App: Home Assistant offers each new release as an App update. The App installs the release that matches its version, so **Rebuild** on the App page builds the same release again and doesn't pick up changes from `main`.
 - HACS integration: update it in HACS and restart Home Assistant.
 
 Learned state survives an upgrade ([ADR-0007](adr/0007-learned-state-across-upgrades.md)). Saved engine state carries a format version, and a new release brings an older save forward rather than starting again. A release that knows some learning is wrong, such as models learned in a dry run without burner metering, resets only the rooms concerned. Each change is logged and shown for 14 days in the web UI's Learning notice and in `learning_notes` in `GET /api/v1/state`.

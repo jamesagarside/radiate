@@ -14,6 +14,7 @@ from radiate.core import (
     Snapshot,
     decide,
 )
+from radiate.core.accounting import Ledger
 from radiate.core.health import ValveCheck
 
 CFG = HouseConfig(
@@ -93,6 +94,29 @@ def test_metered_burner_lockout_is_no_heat():
     st, hist = run(cold, 45, heating_burner=False)
     assert no_heat(hist[-1])
     assert st.rooms["bed"].learning_gate == "no_heat"
+
+
+def test_relay_time_is_not_counted_as_oil_while_the_alert_is_up():
+    st, hist = run(cold, 90)
+    up = sum(no_heat(a) for a in hist)
+    day = st.ledger.summary(None)
+    assert up > 50 and day["partial"] is True
+    # Relay time before the alert counts, as nothing shows yet that the burner is off.
+    assert day["relay_hours"] - day["burner_hours"] == pytest.approx(up / 60, abs=0.04)
+
+
+def test_the_alert_changes_what_is_counted_and_not_what_is_done(monkeypatch):
+    """The same lockout, with the ledger told at every tick that there is no alert."""
+    st, told = run(cold, 240)
+    update = Ledger.update
+    monkeypatch.setattr(
+        Ledger, "update", lambda self, *a, **kw: update(self, *a, **{**kw, "no_heat": False})
+    )
+    untold_st, untold = run(cold, 240)
+    assert told == untold  # every field of every tick's actions
+    day, untold_day = st.ledger.summary(None), untold_st.ledger.summary(None)
+    assert day["no_heat_s"] > 3 * 3600 and untold_day["no_heat_s"] == 0
+    assert untold_day["burner_hours"] - day["burner_hours"] > 3
 
 
 def test_no_alert_while_every_valve_is_shut():

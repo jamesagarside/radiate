@@ -618,8 +618,8 @@ def _comparison(site: SiteConfig) -> Card:
 def _boiler_use(site: SiteConfig) -> Card:
     """Burner hours, starts and oil over the picked period, and burner hours by day.
 
-    The daily totals reset at midnight (`total_increasing`), so their `change` over a
-    period is the period's total.
+    The daily totals reset at midnight (`total` with `last_reset`), so their `change` over
+    a period is the period's total.
     """
     hours = radiate_entity("sensor", "burner_hours_today")
     cards: list[Card] = [

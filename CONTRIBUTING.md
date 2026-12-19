@@ -40,11 +40,11 @@ The Home Assistant integration lives in its own repository, [radiate-ha](https:/
 CI fails on any ruff finding or unformatted file:
 
 ```bash
-.venv/bin/ruff check src tests scripts
-.venv/bin/ruff format --check src tests scripts
+.venv/bin/ruff check src tests scripts app
+.venv/bin/ruff format --check src tests scripts app
 ```
 
-Run `.venv/bin/ruff format src tests scripts` to fix formatting.
+Run `.venv/bin/ruff format src tests scripts app` to fix formatting.
 
 ## Change the web UI
 

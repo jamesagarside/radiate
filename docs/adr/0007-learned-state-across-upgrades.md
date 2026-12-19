@@ -55,7 +55,7 @@ The first rule, `dry_run_unmetered`: learning from a dry run without burner mete
 
 ## Consequences
 
-- `persist.VERSION` is 3. Version 2 saves (1.0 to 1.2) load with everything kept; version 3 adds the day's burner starts and unread relay time. Version 1 saves load, with their models discounted and their updates counted as unknown.
+- `persist.VERSION` is 4. Version 2 saves (1.0 to 1.2) load with everything kept; version 3 adds the day's burner starts and unread relay time, and version 4 its relights and the relay time left out during a no-heat alert. Version 1 saves load, with their models discounted and their updates counted as unknown.
 - On the reference house, the first tick after the upgrade that reads the Shelly's power resets every room that had learned anything (the eight valved rooms), with a note for each. The manual reset is no longer needed there.
 - An install that never meters its burner keeps its dry-run models (version 1 ones trusted less) while it stays in dry run, and starts from priors when dry run is turned off (amendment below).
 - `GET /api/v1/state` gains `learning_notes` and each room's `model.learned`. Both are additive.

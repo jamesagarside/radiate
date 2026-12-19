@@ -355,3 +355,83 @@ def test_unread_time_and_burner_starts_survive_a_restart():
     del data["accounting"]["relay_unread_s"]
     old, problems = load_state(cfg, data, now=0.0, elapsed_s=0.0)
     assert problems == [] and old.ledger.today.relay_unread_s == 0.0
+
+
+def heating(led, t, *, relay, burner, no_heat=False):
+    led.update(
+        t,
+        0,
+        relay_on=relay,
+        firing=relay,
+        calling=set(),
+        below={},
+        heating_burner=burner,
+        no_heat=no_heat,
+    )
+
+
+def restart(st, t):
+    """Save at `t` and load into a process whose clock starts at 0, 30 seconds later."""
+    data = json.loads(json.dumps(dump_state(st, t)))
+    restored, problems = load_state(house_config(), data, now=0.0, elapsed_s=30.0)
+    assert problems == []
+    return restored
+
+
+def test_relights_survive_a_restart():
+    st = EngineState.new(house_config())
+    led, t = st.ledger, 0.0
+    # Five calls the burner never lit in, then one with two relights.
+    for lit in [()] * 5 + [(2, 6, 10)]:
+        for m in range(20):
+            heating(led, t, relay=0 < m < 15, burner=m in lit)
+            t += 60.0
+    assert led.summary(None)["burner"]["relights"] == 2
+    led = restart(st, t).ledger
+    for m in range(20):
+        heating(led, m * 60.0, relay=0 < m < 15, burner=m in (2, 6))
+    assert led.summary(None)["burner"]["relights"] == 2 + 1
+
+
+def test_a_restart_inside_a_call_knows_whether_the_burner_has_lit():
+    for lit_before, relights in ((False, 1), (True, 2)):
+        st = EngineState.new(house_config())
+        for m in range(6):
+            heating(st.ledger, m * 60.0, relay=m > 0, burner=lit_before and m == 2)
+        led = restart(st, 300.0).ledger
+        for m in range(10):  # lights at 2 and 6
+            heating(led, m * 60.0, relay=True, burner=m in (2, 6))
+        assert led.summary(None)["burner"]["relights"] == relights
+
+
+def test_a_restart_between_calls_leaves_the_next_lighting_to_the_call():
+    """The relay came on while Radiate was down, so its start was never seen."""
+    st = EngineState.new(house_config())
+    for m in range(8):
+        heating(st.ledger, m * 60.0, relay=0 < m < 5, burner=m == 2)
+    led = restart(st, 420.0).ledger
+    for m in range(5):
+        heating(led, m * 60.0, relay=True, burner=m == 2)
+    assert led.summary(None)["burner"]["relights"] == 0
+
+
+def test_relay_time_left_out_during_a_lockout_survives_a_restart():
+    st = EngineState.new(house_config())
+    for m in range(61):
+        heating(st.ledger, m * 60.0, relay=True, burner=None, no_heat=True)
+    day = restart(st, 3600.0).ledger.summary(None)
+    assert day["no_heat_s"] == 3600 and day["partial"] is True
+
+
+def test_a_version_3_save_inside_a_call_does_not_count_its_first_lighting():
+    """Version 3 did not save whether the burner had lit in the call."""
+    st = EngineState.new(house_config())
+    for m in range(6):
+        heating(st.ledger, m * 60.0, relay=m > 0, burner=False)
+    data = json.loads(json.dumps(dump_state(st, 300.0)))
+    for key in ("relights", "call_lit", "no_heat_s"):
+        del data["accounting"][key]
+    led = load_state(house_config(), {**data, "version": 3}, now=0.0)[0].ledger
+    for m in range(5):
+        heating(led, m * 60.0, relay=True, burner=m == 2)
+    assert led.summary(None)["burner"]["relights"] == 0
