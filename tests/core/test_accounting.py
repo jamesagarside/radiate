@@ -297,6 +297,26 @@ def test_totals_add_the_store_to_the_heating():
     assert without["litres_total"] is None and without["kwh_total"] is None
 
 
+def test_heating_and_store_firing_together_is_one_burner():
+    ledger = Ledger()
+    for m in range(121):
+        ledger.update(
+            m * MIN,
+            0,
+            relay_on=m < 60,
+            firing=m < 60,
+            calling=set(),
+            below={},
+            heating_burner=m < 60,
+            store_burner=40 <= m < 90,
+        )
+    s = ledger.summary(nozzle_lph=2.0)
+    assert s["burner_hours"] == 1.0 and s["burner"]["store_hours"] == pytest.approx(
+        50 / 60, abs=0.01
+    )
+    assert s["burner_hours_total"] == 1.5 and s["litres_total"] == 3.0
+
+
 def test_totals_without_metering_are_the_heating_alone():
     ledger = Ledger()
     feed(ledger, 121, relay=lambda m: m < 120)
