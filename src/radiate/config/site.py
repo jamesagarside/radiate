@@ -5,8 +5,8 @@ carries the core `HouseConfig` plus everything the drivers need (Zigbee2MQTT
 friendly names, the Shelly, schedules). Every problem is collected and reported
 together, with a path such as `rooms[2].trv`.
 
-Strings of the form `${NAME}` are replaced from the environment, so secrets can stay
-out of the file.
+Strings of the form `${NAME}` in the file are replaced from the environment, so secrets
+can stay out of it (`radiate.config.environment`).
 
 The household can also come from the web UI's setup, saved in the data directory
 (`radiate.config.saved`). `load_site` applies it: a saved household replaces the house
@@ -18,14 +18,19 @@ from __future__ import annotations
 
 import os
 import re
+import unicodedata
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from radiate.core.accounting import EFFICIENCY, KWH_PER_LITRE
 from radiate.core.estimator import MEMORY_DAYS_MAX, MEMORY_DAYS_MIN
+from radiate.core.oil import CURRENCY, PRICE_MAX, PRICE_MIN
 from radiate.core.outdoor import DEFAULT_STALE_AFTER_S, OutdoorSource
 from radiate.core.types import (
+    APPLIANCE_EFFICIENCY,
+    APPLIANCE_KINDS,
+    Appliance,
     BoilerConfig,
     DemandMode,
     HeatSource,
@@ -39,6 +44,7 @@ from radiate.core.types import (
 )
 
 from .auth import AuthConfig, parse_auth
+from .environment import AsWritten, Hider, fill_in, names
 from .export import ExportConfig, parse_export
 from .household import (
     ADJUST_GROUPS,
@@ -73,10 +79,27 @@ from .schedule import (
 
 DEFAULT_TRV_BIAS_K = -1.5
 _ID = re.compile(r"^[a-z0-9_]{1,40}$")
+APPLIANCES_MAX = 5
+APPLIANCE_KEYS = {
+    "id",
+    "name",
+    "kind",
+    "room",
+    "rated_l_per_day",
+    "rated_l_per_week",
+    "efficiency",
+}
+TANK_KEYS = {
+    "capacity_l",
+    "reserve_l",
+    "resolution_l",
+    "appliances",
+    "price_per_litre",
+    "currency",
+}
 # A Home Assistant `person` entity ID: `person.` and an object ID of lower case letters,
 # digits and `_` that doesn't start or end with `_`, as Home Assistant requires.
 HA_PERSON = re.compile(r"^person\.(?!_)[a-z0-9_]{1,100}(?<!_)$")
-_ENV = re.compile(r"\$\{([A-Z0-9_]+)\}")
 _WINDOW = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-4]):([0-5]\d)$")
 _CLOCK = re.compile(r"^([01]\d|2[0-4]):([0-5]\d)$")
 # Quiet hours: HH:MM-HH:MM, which may cross midnight; the end may be 24:00.
@@ -310,24 +333,6 @@ class _Ctx:
                 self.err(f"{path}{key}", "unknown key")
 
 
-def _substitute_env(value: Any, env: dict[str, str], ctx: _Ctx, path: str = "") -> Any:
-    if isinstance(value, dict):
-        return {k: _substitute_env(v, env, ctx, f"{path}{k}.") for k, v in value.items()}
-    if isinstance(value, list):
-        return [_substitute_env(v, env, ctx, f"{path}[{i}].") for i, v in enumerate(value)]
-    if isinstance(value, str):
-
-        def repl(m: re.Match) -> str:
-            name = m.group(1)
-            if name not in env:
-                ctx.err(path.rstrip("."), f"environment variable {name} is not set")
-                return ""
-            return env[name]
-
-        return _ENV.sub(repl, value)
-    return value
-
-
 def _store_windows(raw: Any, ctx: _Ctx, path: str) -> tuple[tuple[int, int], ...] | None:
     if raw is None:
         return None
@@ -482,9 +487,105 @@ def _boiler(ctx: _Ctx, raw: dict) -> BoilerConfig:
     )
 
 
-def _tank(ctx: _Ctx, raw: dict) -> TankConfig:
+def slug(name: str) -> str:
+    """An id from a name: "Range cooker" is `range_cooker`, "Öfen" is `ofen`, and a name
+    with no Latin letters or digits is `appliance`."""
+    plain = unicodedata.normalize("NFKD", name.casefold()).encode("ascii", "ignore").decode()
+    return re.sub(r"[^a-z0-9]+", "_", plain).strip("_")[:40] or "appliance"
+
+
+def appliance_ids(items: list) -> list[str | None]:
+    """Each appliance's id: the one it is given, or one from its name that no other has.
+    None for an item without a name."""
+    named = [i if isinstance(i, dict) else {} for i in items]
+    ids = [i["id"] if isinstance(i.get("id"), str) and i["id"] else None for i in named]
+    taken = {i for i in ids if i}
+    for n, item in enumerate(named):
+        if ids[n] is None and isinstance(item.get("name"), str) and item["name"].strip():
+            base = aid = slug(item["name"].strip())
+            count = 1
+            while aid in taken:
+                count += 1
+                aid = f"{base[:37]}_{count}"
+            taken.add(aid)
+            ids[n] = aid
+    return ids
+
+
+def renamed_tank(raw: dict) -> dict:
+    """The tank's settings with `other_consumer`, the old name for one appliance beside the
+    boiler, as `appliances`. An unknown key would set aside every saved setting, the
+    heating's included. `appliances` wins when both are there."""
+    old = raw.get("other_consumer")
+    if "other_consumer" not in raw or not (old is None or isinstance(old, str)):
+        return raw
+    tank = {k: v for k, v in raw.items() if k != "other_consumer"}
+    if name := (old or "").strip():
+        tank.setdefault("appliances", [{"id": slug(name), "name": name}])
+    return tank
+
+
+def _appliances(ctx: _Ctx, raw: Any, rooms: list[RoomConfig]) -> tuple[Appliance, ...]:
+    """Oil appliances other than the boiler on the tank."""
+    p = "tank.appliances"
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        ctx.err(p, "expected a list")
+        return ()
+    if len(raw) > APPLIANCES_MAX:
+        ctx.err(p, f"at most {APPLIANCES_MAX} appliances")
+        return ()
+    found: list[Appliance] = []
+    warm = {r.id for r in rooms if r.heat_source is HeatSource.CONTINUOUS}
+    ids = appliance_ids(raw)
+    for i, item in enumerate(raw):
+        q = f"{p}[{i}]."
+        if not isinstance(item, dict):
+            ctx.err(f"{p}[{i}]", "expected a mapping")
+            continue
+        ctx.unknown(item, APPLIANCE_KEYS, q)
+        name = (ctx.get(item, "name", str, "", q) or "").strip()
+        if not 0 < len(name) <= 40:
+            ctx.err(f"{q}name", "required, 40 characters or fewer")
+            continue
+        if name.casefold() in {a.name.casefold() for a in found}:
+            ctx.err(f"{q}name", "another appliance has this name")
+        aid = ctx.get(item, "id", str, "", q) or ids[i]
+        if not _ID.match(aid):
+            ctx.err(f"{q}id", "lower-case letters, digits and underscores only")
+        elif aid in {a.id for a in found}:
+            ctx.err(f"{q}id", "another appliance has this id")
+        kind = ctx.get(item, "kind", str, APPLIANCE_KINDS[0], q)
+        if kind not in APPLIANCE_KINDS:
+            ctx.err(f"{q}kind", "must be " + ", ".join(APPLIANCE_KINDS))
+        room = ctx.get(item, "room", str, None, q) or None
+        if room is not None and room not in warm:
+            ctx.err(f"{q}room", "must be a room with heat_source: continuous")
+        day, week = item.get("rated_l_per_day"), item.get("rated_l_per_week")
+        if day is not None and week is not None:
+            ctx.err(f"{q}rated_l_per_day", "give a rated draw a day or a week, not both")
+        rated = None
+        if day is not None:
+            rated = ctx.number(item, "rated_l_per_day", 0.1, 0.1, 100, q)
+        elif week is not None:
+            rated = ctx.number(item, "rated_l_per_week", 0.7, 0.7, 700, q) / 7
+        share = ctx.number(item, "efficiency", APPLIANCE_EFFICIENCY, 0.1, 1.0, q)
+        found.append(Appliance(aid, name, kind, room, rated, share))
+    if len(found) > 1:
+        for i, a in enumerate(found):
+            if a.rated_lpd is None:
+                ctx.err(
+                    f"{p}[{i}].rated_l_per_week",
+                    "required with two or more appliances: the tank only shows their total",
+                )
+    return tuple(found)
+
+
+def _tank(ctx: _Ctx, raw: dict, rooms: list[RoomConfig]) -> TankConfig:
     p = "tank."
-    ctx.unknown(raw, {"capacity_l", "reserve_l", "resolution_l", "other_consumer"}, p)
+    raw = renamed_tank(raw)
+    ctx.unknown(raw, TANK_KEYS, p)
 
     def optional(key: str, lo: float, hi: float) -> float | None:
         return ctx.number(raw, key, lo, lo, hi, p) if raw.get(key) is not None else None
@@ -493,14 +594,16 @@ def _tank(ctx: _Ctx, raw: dict) -> TankConfig:
     reserve = ctx.number(raw, "reserve_l", 0.0, 0, 10_000, p)
     if capacity is not None and reserve >= capacity:
         ctx.err(f"{p}reserve_l", "must be less than capacity_l")
-    other = (ctx.get(raw, "other_consumer", str, None, p) or "").strip()
-    if len(other) > 40:
-        ctx.err(f"{p}other_consumer", "must be 40 characters or fewer")
+    currency = ctx.get(raw, "currency", str, TankConfig().currency, p)
+    if not CURRENCY.match(currency):
+        ctx.err(f"{p}currency", "must be a three-letter code such as GBP")
     return TankConfig(
         capacity_l=capacity,
         reserve_l=reserve,
         resolution_l=optional("resolution_l", 0.1, 500),
-        other_consumer=other or None,
+        appliances=_appliances(ctx, raw.get("appliances"), rooms),
+        price_per_litre=optional("price_per_litre", PRICE_MIN, PRICE_MAX),
+        currency=currency,
     )
 
 
@@ -1261,7 +1364,9 @@ def parse_site(data: Any, env: dict[str, str] | None = None) -> SiteConfig:
     ctx = _Ctx()
     if not isinstance(data, dict):
         raise ConfigError(["top level: expected a mapping"])
-    data = _substitute_env(data, dict(os.environ) if env is None else env, ctx)
+    env = dict(os.environ) if env is None else env
+    hider = Hider.of(data, env)
+    data = fill_in(data, env, ctx.err)
     ctx.unknown(
         data,
         {
@@ -1341,7 +1446,7 @@ def parse_site(data: Any, env: dict[str, str] | None = None) -> SiteConfig:
         rooms=tuple(rooms),
         boiler=_boiler(ctx, ctx.section(data, "boiler")),
         store=_store(ctx, ctx.section(data, "store")),
-        tank=_tank(ctx, ctx.section(data, "tank")),
+        tank=_tank(ctx, ctx.section(data, "tank"), rooms),
         learning=_learning(ctx, ctx.section(data, "learning")),
         suggestions=_suggestions(ctx, ctx.section(data, "suggestions")),
         balancing=balancing,
@@ -1372,7 +1477,7 @@ def parse_site(data: Any, env: dict[str, str] | None = None) -> SiteConfig:
     ctx.problems.extend(export_problems)
 
     if ctx.problems:
-        raise ConfigError(ctx.problems)
+        raise ConfigError([hider.problem(p) for p in ctx.problems])
     nozzle = nozzle_warning(cfg.boiler.nozzle_lph, cfg.boiler.output_kw)
     site = SiteConfig(
         house=cfg,
@@ -1569,14 +1674,16 @@ def parse_with_settings(
     data: Any, flat: dict[str, Any], env: dict[str, str] | None = None
 ) -> tuple[SiteConfig, dict]:
     """The site from the house file `data` with saved settings `flat` laid over it
-    (`radiate.config.settings`), and the merged house file. Raises ConfigError listing
-    every problem, settings with nowhere to go included."""
+    (`radiate.config.settings`), and the merged house file. The settings are taken as
+    written: `${NAME}` is filled in only where the house file has it. Raises ConfigError
+    listing every problem, settings with nowhere to go included."""
     from .settings import merge_settings
 
     merged, problems = merge_settings(data, flat)
     if problems:
         raise ConfigError(problems)
-    site = parse_site(merged, env)
+    written = {p: None if v is None else AsWritten(v) for p, v in flat.items()}
+    site = parse_site(merge_settings(data, written)[0], env)
     return replace(site, saved_settings=tuple(flat)), merged
 
 
@@ -1606,7 +1713,13 @@ def apply_saved_settings(
             f"used, so the house file's apply: {'; '.join(err.problems)}"
         )
         return replace(site, settings_problems=tuple(err.problems), notes=(*site.notes, note))
-    return replace(saved, data_dir=site.data_dir)
+    notes = [
+        f"{p}: saved from the web UI with ${{NAME}} in it, which is used as written. Enter "
+        "the value itself, or go back to the house file's."
+        for p, v in flat.items()
+        if names(v)
+    ]
+    return replace(saved, data_dir=site.data_dir, notes=(*saved.notes, *notes))
 
 
 def load_site(

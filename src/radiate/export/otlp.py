@@ -586,8 +586,11 @@ class OtlpExporter:
         metrics_queue: ExportQueue | None = None,
         logs_queue: ExportQueue | None = None,
         clock: Callable[[], float] = time.time,
+        hide: Callable[[str], str] = str,
     ):
+        """`hide` takes values from the environment out of what is logged and shown."""
         self.cfg = cfg
+        self._hide = hide
         self.house_id = house_id
         self.rooms = dict(rooms)
         self._secret = api_key or ""
@@ -712,7 +715,7 @@ class OtlpExporter:
         return logs_request(items, self.house_id, self.cfg.dataset, self.rooms)
 
     def _redact(self, text: str) -> str:
-        return text.replace(self._secret, "[redacted]") if self._secret else text
+        return self._hide(text.replace(self._secret, "[redacted]") if self._secret else text)
 
     def _fail(self, message: str) -> None:
         self.failures += 1
@@ -848,7 +851,7 @@ class OtlpExporter:
         return {
             "enabled": self.cfg.enabled,
             "status": status,
-            "endpoint": safe_endpoint(self.cfg.endpoint),
+            "endpoint": self._hide(safe_endpoint(self.cfg.endpoint)),
             "protocol": self.cfg.protocol,
             "signals": list(self.cfg.signals),
             "interval_s": self.cfg.interval_s,

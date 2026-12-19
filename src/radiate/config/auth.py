@@ -381,16 +381,19 @@ def load_auth_file(path: str, env: dict[str, str] | None = None) -> AuthConfig:
 
     import yaml
 
-    from .site import ConfigError, _Ctx, _substitute_env
+    from .environment import Hider, fill_in
+    from .site import ConfigError, _Ctx
 
     with open(path, encoding="utf-8") as fh:
         data = yaml.safe_load(fh)
     ctx = _Ctx()
     if not isinstance(data, dict):
         raise ConfigError(["top level: expected a mapping with an auth section"])
-    data = _substitute_env(data, dict(os.environ) if env is None else env, ctx)
+    env = dict(os.environ) if env is None else env
+    hider = Hider.of(data, env)
+    data = fill_in(data, env, ctx.err)
     ctx.unknown(data, {"auth"}, "")
     auth = parse_auth(ctx, ctx.section(data, "auth"))
     if ctx.problems:
-        raise ConfigError(ctx.problems)
+        raise ConfigError([hider.problem(p) for p in ctx.problems])
     return auth

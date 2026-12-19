@@ -134,6 +134,26 @@ class StoreConfig:
     priority_over_heating: bool = True
 
 
+APPLIANCE_KINDS = ("range_cooker",)
+# The share of its oil's heat a range cooker gives the room. SAP 10.2, table 4a, has 60 %
+# for a liquid-fuel room heater from 2000 on and 55 % for an older one; there is no
+# published figure for an oil range cooker.
+APPLIANCE_EFFICIENCY = 0.6
+
+
+@dataclass(frozen=True, slots=True)
+class Appliance:
+    """Something other than the boiler that burns oil from the tank. Whether it is on is
+    saved state (`radiate.core.oil.Switches`), not configuration."""
+
+    id: str
+    name: str
+    kind: str = "range_cooker"
+    room: str | None = None  # the room it heats
+    rated_lpd: float | None = None  # litres a day, from its manual
+    efficiency: float = APPLIANCE_EFFICIENCY
+
+
 @dataclass(frozen=True, slots=True)
 class TankConfig:
     """The oil tank (radiate.core.tank, spec 5.6.1). Nothing in `decide` reads it."""
@@ -141,7 +161,23 @@ class TankConfig:
     capacity_l: float | None = None  # scales what counts as a refill or a sudden drop
     reserve_l: float = 0.0  # left out of days left
     resolution_l: float | None = None  # the sensor's step; None: learned from its readings
-    other_consumer: str | None = None  # another appliance on the tank, as the UI names it
+    # With two or more, each has a rated draw: the tank only shows their total.
+    appliances: tuple[Appliance, ...] = ()
+    price_per_litre: float | None = None  # until Home Assistant sends one
+    currency: str = "GBP"
+
+    @property
+    def rated_lpd(self) -> float | None:
+        """What the appliances are rated to take together, when every one has a rating."""
+        rated = [a.rated_lpd for a in self.appliances]
+        return sum(rated) if rated and None not in rated else None
+
+    @property
+    def appliance_names(self) -> str | None:
+        names = [a.name for a in self.appliances]
+        if len(names) < 2:
+            return names[0] if names else None
+        return f"{', '.join(names[:-1])} and {names[-1]}"
 
 
 @dataclass(frozen=True, slots=True)

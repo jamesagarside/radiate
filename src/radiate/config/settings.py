@@ -33,14 +33,21 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from radiate.config.environment import names
 from radiate.core.estimator import MEMORY_DAYS_MAX, MEMORY_DAYS_MIN
 from radiate.core.outdoor import DEFAULT_STALE_AFTER_S
-from radiate.core.types import BoilerConfig, StoreConfig, SuggestionConfig
+from radiate.core.types import (
+    APPLIANCE_EFFICIENCY,
+    APPLIANCE_KINDS,
+    BoilerConfig,
+    HeatSource,
+    StoreConfig,
+    SuggestionConfig,
+)
 
 # Kinds of value, and how the web UI edits each one.
-KINDS = ("number", "integer", "bool", "text", "choice", "list", "use", "secret")
+KINDS = ("number", "integer", "bool", "text", "choice", "list", "use", "secret", "items")
 SOURCES = ("app", "house_file", "default")
-_ENV = re.compile(r"\$\{([A-Z0-9_]+)\}")
 _ROOM = re.compile(r"^rooms\[(\d+)\]")
 
 
@@ -63,8 +70,10 @@ class Setting:
     hi: float | None = None
     step: float | None = None
     choices: tuple[str, ...] = ()
-    # `choices` taken from the house file instead: "schedules" (the schedule names).
+    # `choices` taken from the house file instead: "schedules" (the schedule names) or
+    # "range_cooker_rooms" (the ids of rooms with `heat_source: continuous`).
     choices_from: str | None = None
+    fields: tuple[Setting, ...] = ()  # for `items`: the keys of each object in the list
     default: Any = None
     restart: bool = True  # used from the next start; False: the server applies it live
     secret: bool = False  # write-only: the API says whether it is set, never its value
@@ -440,13 +449,75 @@ SECTIONS: list[Section] = [
                 optional=True,
                 restart=False,
             ),
-            _text(
-                "tank.other_consumer",
-                "Other appliance",
+            Setting(
+                "tank.appliances",
+                "Other appliances",
+                "items",
                 "Anything else that burns oil from this tank, such as a range cooker. "
-                "Radiate shows its share and stops warning that the tank falls faster than "
-                "the boiler burns. It still warns if that share goes up.",
+                "Radiate shows what it uses and costs, and warns about oil that neither it "
+                "nor the boiler explains.",
                 optional=True,
+                restart=False,
+                fields=(
+                    _text("id", "ID", "Made from the name when left out."),
+                    _text("name", "Name", "What to call it, such as Range cooker."),
+                    _choice("kind", "Kind", "", APPLIANCE_KINDS, APPLIANCE_KINDS[0]),
+                    Setting(
+                        "room",
+                        "Room",
+                        "choice",
+                        "The room it heats. Only rooms heated by a range cooker are listed.",
+                        choices_from="range_cooker_rooms",
+                        optional=True,
+                    ),
+                    _num(
+                        "rated_l_per_week",
+                        "Rated use a week",
+                        "From its manual. Optional with one appliance.",
+                        "L",
+                        0.7,
+                        700,
+                        None,
+                        optional=True,
+                    ),
+                    _num(
+                        "rated_l_per_day",
+                        "Rated use a day",
+                        "Instead of a week.",
+                        "L",
+                        0.1,
+                        100,
+                        None,
+                        optional=True,
+                    ),
+                    _num(
+                        "efficiency",
+                        "Efficiency",
+                        "The share of the oil's heat that reaches the room.",
+                        None,
+                        0.1,
+                        1,
+                        APPLIANCE_EFFICIENCY,
+                        0.05,
+                    ),
+                ),
+            ),
+            _num(
+                "tank.price_per_litre",
+                "Oil price",
+                "What a litre costs. A price sent by Home Assistant is used instead.",
+                "a litre",
+                0.001,
+                1000,
+                None,
+                optional=True,
+                restart=False,
+            ),
+            _text(
+                "tank.currency",
+                "Currency",
+                "The three-letter code for the oil price.",
+                "GBP",
                 restart=False,
             ),
         ),
@@ -1370,6 +1441,10 @@ def flatten(nested: Any) -> tuple[dict[str, Any], list[str]]:
         return flat, problems
     if not isinstance(nested, dict):
         return flat, ["settings: expected a mapping"]
+    if isinstance(nested.get("tank"), dict):
+        from .site import renamed_tank
+
+        nested = {**nested, "tank": renamed_tank(nested["tank"])}
 
     def walk(node: dict, prefix: str) -> None:
         for key, value in node.items():
@@ -1487,12 +1562,18 @@ def problem_path(text: str, raw: Any) -> tuple[str, str]:
     return path, message
 
 
+def choices_of(s: Setting, raw: Any) -> list[str]:
+    """What a setting can be, from the registry or the house file."""
+    if s.choices_from == "schedules":
+        sched = raw.get("schedules") if isinstance(raw, dict) else None
+        return [str(k) for k in sched] if isinstance(sched, dict) else []
+    if s.choices_from == "range_cooker_rooms":
+        warm = HeatSource.CONTINUOUS.value
+        return [r for r in room_ids(raw) if lookup(raw, f"rooms.{r}.heat_source") == (True, warm)]
+    return list(s.choices)
+
+
 # --- the view ------------------------------------------------------------------------
-
-
-def env_names(value: Any) -> list[str]:
-    """The environment variables a house-file value takes, such as `${MQTT_PASSWORD}`."""
-    return _ENV.findall(value) if isinstance(value, str) else []
 
 
 def field_view(
@@ -1503,6 +1584,7 @@ def field_view(
     flat: dict[str, Any],
     running: dict[str, Any],
     effective: Any,
+    merged_raw: Any = None,
 ) -> dict:
     """One setting as the API shows it. A secret's value never leaves the server."""
     in_file, file_value = lookup(file_raw, path)
@@ -1516,10 +1598,7 @@ def field_view(
     else:
         source = "default"
         value = s.default
-    choices = list(s.choices)
-    if s.choices_from == "schedules":
-        sched = file_raw.get("schedules") if isinstance(file_raw, dict) else None
-        choices = [str(k) for k in sched] if isinstance(sched, dict) else []
+    choices = choices_of(s, file_raw)
     out: dict[str, Any] = {
         "path": path,
         "key": s.path,
@@ -1543,11 +1622,29 @@ def field_view(
     if s.secret:
         out["is_set"] = value is not None and value != ""
         out["house_file_set"] = in_file
-        out["env"] = env_names(file_value) if source == "house_file" else []
+        out["env"] = names(file_value) if source == "house_file" else []
         return out
     out["value"] = value
     out["default"] = s.default
     out["house_file_value"] = file_value if in_file else None
     out["house_file_set"] = in_file
-    out["env"] = env_names(value)
+    # What is saved from the web UI is used as written, whatever it looks like.
+    out["env"] = names(value) if source == "house_file" else []
+    if s.fields:
+        out["fields"] = [
+            {
+                "key": f.path,
+                "label": f.label,
+                "kind": f.kind,
+                "help": f.help,
+                "unit": f.unit,
+                "min": f.lo,
+                "max": f.hi,
+                "step": f.step,
+                "choices": choices_of(f, merged_raw),
+                "default": f.default,
+                "optional": f.optional,
+            }
+            for f in s.fields
+        ]
     return out

@@ -42,6 +42,7 @@ def _serve(args: argparse.Namespace) -> None:
         import dataclasses
 
         site = dataclasses.replace(site, dry_run=True)
+    hider = _hide_environment(args)
     auth_cfg = _auth_config(args, site)
 
     async def main() -> None:
@@ -74,7 +75,7 @@ def _serve(args: argparse.Namespace) -> None:
                 queue=queue,
             )
             runtime.exporter.start(session)
-        _start_otlp(runtime, site, session)
+        _start_otlp(runtime, site, session, hider.text)
         store = _state_store(runtime, args)
         security = _start_security(runtime, store, auth_cfg)
         token = os.environ.get("RADIATE_TOKEN", "")
@@ -112,6 +113,26 @@ def _serve(args: argparse.Namespace) -> None:
 
     with contextlib.suppress(KeyboardInterrupt):
         asyncio.run(main())
+
+
+def _hide_environment(args: argparse.Namespace):
+    """Keep the values the configuration files took from the environment out of the log."""
+    import logging
+
+    import yaml
+
+    from radiate.config.environment import Hider, HidingFormatter
+
+    raw = []
+    for path in (args.config, args.auth_config):
+        if path:
+            with contextlib.suppress(OSError, yaml.YAMLError), open(path, encoding="utf-8") as f:
+                raw.append(yaml.safe_load(f))
+    hider = Hider.of(raw, os.environ)
+    for handler in logging.getLogger().handlers:
+        inner = handler.formatter or logging.Formatter()
+        handler.setFormatter(HidingFormatter(inner, hider))
+    return hider
 
 
 def _auth_config(args: argparse.Namespace, site):
@@ -246,7 +267,7 @@ def _otlp_config(site):
     return export.otlp
 
 
-def _start_otlp(runtime, site, session) -> None:
+def _start_otlp(runtime, site, session, hide=str) -> None:
     """Start the OpenTelemetry export (spec 9.1) when it is configured and enabled."""
     import logging
 
@@ -282,6 +303,7 @@ def _start_otlp(runtime, site, session) -> None:
         {r.id: r.name for r in runtime.cfg.rooms},
         api_key,
         *queues,
+        hide=hide,
     )
     runtime.otlp.start(session)
     log.info(
@@ -584,7 +606,7 @@ def _shelly(args: argparse.Namespace) -> None:
             else:
                 await boiler.refresh()
                 if not boiler.reachable:
-                    sys.exit(f"Shelly {site.shelly.host} is not reachable")
+                    sys.exit("the Shelly is not reachable")
                 print(f"heating relay: {'on' if boiler.heating.output else 'off'}")
                 print(f"store relay:   {'on' if boiler.store.output else 'off'}")
                 status = await boiler.watchdog_status(code)

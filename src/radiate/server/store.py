@@ -65,6 +65,10 @@ class Store:
         except ValueError:
             return None
 
+    def has(self, key: str) -> bool:
+        """Whether something was saved, readable or not."""
+        return self.db.execute("SELECT 1 FROM kv WHERE key = ?", (key,)).fetchone() is not None
+
     def put(self, key: str, value: Any, wall: float | None = None) -> None:
         self.db.execute(
             "INSERT INTO kv (key, value, saved_at) VALUES (?, ?, ?) "

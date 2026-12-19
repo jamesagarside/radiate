@@ -11,10 +11,13 @@
 - Raw data and OpenTelemetry series for the hot-water burner, hot-water power and oil level. The heating burner series is now filled from the Shelly too.
 - `GET /api/v1/health` returns `last_tick_age_s`, and status 503 when no tick has finished for 5 minutes, so a container's liveness probe can restart a stalled server.
 - Oil used per day, measured from the fall in tank level, with a low and a high figure. Days of oil left now come from it and have a low and a high figure too. Until the tank has fallen far enough to measure, they still come from the boiler's metered use. If you've named another appliance on the tank, you only get the high figure until then.
-- The boiler's share of the oil, and what something else used. If another appliance such as a range cooker shares the tank, name it in **Settings** > **Oil tank**.
-- Oil alerts: oil running low (under 21 days), a sudden drop in the tank, no tank reading for a day or one that has stopped changing, and a tank that falls faster than the boiler burns, which is another appliance or a leak. Another alerts you when oil use rises above its usual level, so a leak is reported even when you've named the other appliance.
+- The boiler's share of the oil, and what something else used.
+- Oil appliances. If a range cooker shares the tank, name it in **Settings** > **Oil tank**. Radiate works out what it uses a day, and what it and the boiler each cost a day and this month. When you turn it off, use its switch in the same place, and days of oil left change at once.
+- The oil price, set in Settings or sent by Home Assistant. Each day keeps the price it had. If Home Assistant stops sending it for a day, Radiate goes back to the price in Settings and says so there. A price that looks like pence or cents gets a warning.
+- Days of oil left for the boiler alone, which is how long the oil lasts with the range cooker off.
+- Oil alerts: oil running low (under 21 days), a sudden drop in the tank, no tank reading for a day or one that has stopped changing, and a tank that falls faster than the boiler burns, which is another appliance or a leak. Another alerts you when oil goes that neither the boiler nor a named appliance explains, so a leak is still reported. In simulation a leak of 30 L a day was found within a week. If you give the appliance's rated use, Radiate also tells you when what it learned is above that, which can be a small leak that was there from the start.
 - An alert when Radiate can't work out the oil figures. The last known level, the days left and any oil alerts stay in place until it can.
-- Tank settings: capacity, a reserve to leave out of days left, the sensor's step, and the other appliance's name.
+- Tank settings: capacity, a reserve to leave out of days left, the sensor's step, the oil price, and the other appliances.
 - Daily totals for heating plus hot water: burner hours, litres and kWh. The telemetry schema is now 1.2, and its oil consumed metrics use the totals.
 
 ### Fixed
@@ -26,11 +29,13 @@
 - The whole gap after a restart now counts as time Radiate didn't see. Before, up to 5 minutes of it went unreported.
 - The App tells Home Assistant about itself once its server is listening. Before, Home Assistant could look for the server too early on a first start and drop the discovered integration.
 - The App's options show their names and descriptions. A mistake in the translation file stopped them loading.
+- A request whose JSON is nested too deeply gets a 400 reply. It got a 500.
 - Stopping the server takes under a second with the web UI open. It took 10, which is when Docker kills a container.
 
 ### Changed
 
 - Saved state is now format 4. Radiate brings 1.2.0's state forward with everything it has learned. If you go back to 1.2.0, it can't read the new format, so it learns again from the recorded history.
+- Hardening: settings changed in the web UI or through the API are used exactly as written. `${NAME}` is replaced from the environment only in the house file, and error messages and logs show the variable's name, not its value. If you typed `${NAME}` into a setting in the web UI, enter the value itself or go back to the house file's. Radiate's log names any setting this affects when it starts.
 - The tank level counts how long each reading stood, so it follows the tank sooner. A repeat of the same level counts as a reading, and the last level is kept, marked stale, when readings stop, while days left count down. You need the next radiate-ha release for repeats to arrive.
 - A refill has to hold for 3 hours before Radiate records it, and one that goes back within 3 days without any reading changing is removed as a sensor fault.
 - The daily levels 1.2 saved are too coarse to measure from, so for the first days after this update days left come from a rough rate with a wide range. New days replace it, usually within a week. The firing hours and refills 1.2 saved are kept.

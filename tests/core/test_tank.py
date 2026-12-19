@@ -22,7 +22,7 @@ from radiate.core.tank import (
     limits,
     recent_firing_hours,
 )
-from radiate.core.types import TankConfig
+from radiate.core.types import Appliance, TankConfig
 
 H = 3600.0
 DAY = 86400.0
@@ -384,7 +384,9 @@ def test_the_share_the_boiler_does_not_explain():
 def test_a_named_appliance_explains_the_share():
     tank = Tank()
     levels(tank, [1076 - 7.6 * i for i in range(16)], [1.25] * 16)
-    view = tank.view(T0, [], 1.6, iso, TankConfig(other_consumer="Range cooker"))
+    view = tank.view(
+        T0, [], 1.6, iso, TankConfig(appliances=(Appliance("range_cooker", "Range cooker"),))
+    )
     assert view["shares"]["other_name"] == "Range cooker"
     assert view["mismatch"] == "faster"
     assert tank.alerts(view, T0) == []
@@ -511,7 +513,9 @@ def test_a_rate_no_burner_has_is_a_mismatch_and_says_so():
     fit = tank.fit(CFG, 1.6)
     assert fit.status == "mismatch" and fit.lph == pytest.approx(9.0, abs=0.1)
     # Even with the other appliance named, which silences `faster`.
-    view = tank.view(T0, [], 1.6, iso, TankConfig(other_consumer="Range cooker"))
+    view = tank.view(
+        T0, [], 1.6, iso, TankConfig(appliances=(Appliance("range_cooker", "Range cooker"),))
+    )
     assert view["burn_rate"]["ratio"] is None
     (alert,) = tank.alerts(view, T0)
     assert alert.code == "oil.accounting_mismatch" and "nozzle rating" in alert.message
@@ -570,7 +574,12 @@ def test_the_live_pattern(seed):
 
 
 def test_the_live_pattern_with_the_cooker_named():
-    assert all(not a for _, a in replay(12, 1, TankConfig(other_consumer="Range cooker")))
+    assert all(
+        not a
+        for _, a in replay(
+            12, 1, TankConfig(appliances=(Appliance("range_cooker", "Range cooker"),))
+        )
+    )
 
 
 # --- persistence -------------------------------------------------------------------

@@ -51,6 +51,7 @@ When you add device support:
 - Take attribute names and value ranges from the public converter or API documentation, and cite the source and commit in the module docstring, as `z2m.py` does.
 - Never trust that a write landed. Compare what the device reports with what was sent, and let the reconciler resend and alert.
 - Respect dry run at the point of writing, and record the intended write instead. Reads are always allowed. The one exception is `radiate shelly install-watchdog`, which writes because the user asked with `--yes`.
+- Don't rely on a child process's exit status. In the Home Assistant App the server runs as PID 1 with `SIGCHLD` ignored (`app/radiate/run.py`), so the status can't be read and a failed command can look like a success. Code that shells out must first restore the default with `signal.signal(signal.SIGCHLD, signal.SIG_DFL)`.
 
 ## Home Assistant integration
 
