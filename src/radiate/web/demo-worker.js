@@ -36,7 +36,8 @@ async function boot() {
     return r.arrayBuffer();
   });
   importScripts(`${PYODIDE_URL}pyodide.js`);
-  const pyodide = await self.loadPyodide({ indexURL: PYODIDE_URL });
+  // Python has no time zone data in a browser, and the simulated house is in a time zone.
+  const pyodide = await self.loadPyodide({ indexURL: PYODIDE_URL, packages: ["tzdata"] });
   const tPython = performance.now();
   progress("radiate", 0.35);
   pyodide.unpackArchive(await zip, "zip", { extractDir: SITE_DIR });
