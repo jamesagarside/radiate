@@ -246,7 +246,13 @@ Optional, for a tank-level sensor that Home Assistant sends to Radiate (spec sec
 tank:
   capacity_l: 2500
   reserve_l: 100
-  other_consumer: Range cooker
+  price_per_litre: 1.08
+  currency: GBP
+  appliances:
+    - name: Range cooker
+      kind: range_cooker
+      room: kitchen
+      rated_l_per_week: 40
 ```
 
 | Key | Default | Meaning |
@@ -254,9 +260,26 @@ tank:
 | `capacity_l` | none | How much the tank holds when full, 100 to 100000 L. It scales how big a change counts as a refill or a sudden drop. Without it, Radiate assumes about 2650 L |
 | `reserve_l` | 0 | Oil to leave in the tank, 0 to 10000 L and less than `capacity_l`. Days of oil left count down to this |
 | `resolution_l` | none | The smallest change the sensor can show, 0.1 to 500 L. Without it, Radiate learns it from the readings |
-| `other_consumer` | none | Anything else that burns oil from the same tank, such as a range cooker, in up to 40 characters. Radiate uses the name for the share the boiler doesn't explain |
+| `price_per_litre` | none | What a litre of oil costs, 0.001 to 1000. A price sent by Home Assistant is used instead. Without either, Radiate shows litres and no costs |
+| `currency` | `GBP` | The three-letter code of the price's currency |
+| `appliances` | none | Anything else that burns oil from the same tank, up to 5. See below |
 
-If the tank falls faster than the boiler burns and `other_consumer` isn't set, Radiate raises `oil.accounting_mismatch`, because the rest could be a leak. Set it only if you know of another appliance on the tank: it turns that warning off. Radiate still raises `oil.other_use_up` when the share the boiler doesn't explain rises above its usual level, so a leak that starts later is reported. With it set, Radiate also doesn't use the boiler's rate alone for days of oil left, because that would be too high. In a new tank's first days it only gives the high figure.
+Each entry in `appliances`:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `name` | required | What to call it, up to 40 characters |
+| `id` | from the name | Names it in the API and in Home Assistant, such as `range_cooker`. Lower case letters, digits and `_`. Set here, or kept by **Settings**, so that you can change the name later and keep its history |
+| `kind` | `range_cooker` | The only kind for now |
+| `room` | none | The room it heats, which needs `heat_source: continuous` |
+| `rated_l_per_week` or `rated_l_per_day` | none | What its manual says it uses. Give one of them. Optional with one appliance, required for each with two or more |
+| `efficiency` | 0.6 | The share of the oil's heat that reaches the room, 0.1 to 1 |
+
+Name every appliance on the tank. If the tank falls faster than the boiler burns and none is named, Radiate raises `oil.accounting_mismatch`, because the rest could be a leak. With one named, Radiate learns what it uses from the tank in about 3 weeks, and raises `oil.unexplained` when more goes missing than it explains.
+
+The rated use is worth adding if you can find it. The 40 L above is only an example. With it, days of oil left are right from the first day, and there are fewer false alerts if the appliance's use varies.
+
+When you turn the appliance off or on, tell Radiate with its switch in **Settings** > **Oil tank** or in Home Assistant. This isn't in the house file. Radiate then stops expecting the appliance to use oil, and any oil that still goes missing raises the alert.
 
 ### store
 

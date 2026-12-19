@@ -11,10 +11,13 @@
 - Raw data and OpenTelemetry series for the hot-water burner, hot-water power and oil level. The heating burner series is now filled from the Shelly too.
 - `GET /api/v1/health` returns `last_tick_age_s`, and status 503 when no tick has finished for 5 minutes, so a container's liveness probe can restart a stalled server.
 - Oil used per day, measured from the fall in tank level, with a low and a high figure. Days of oil left now come from it and have a low and a high figure too. Until the tank has fallen far enough to measure, they still come from the boiler's metered use. If you've named another appliance on the tank, you only get the high figure until then.
-- The boiler's share of the oil, and what something else used. If another appliance such as a range cooker shares the tank, name it in **Settings** > **Oil tank**.
-- Oil alerts: oil running low (under 21 days), a sudden drop in the tank, no tank reading for a day or one that has stopped changing, and a tank that falls faster than the boiler burns, which is another appliance or a leak. Another alerts you when oil use rises above its usual level, so a leak is reported even when you've named the other appliance.
+- The boiler's share of the oil, and what something else used.
+- Oil appliances. If a range cooker shares the tank, name it in **Settings** > **Oil tank**. Radiate works out what it uses a day, and what it and the boiler each cost a day and this month. When you turn it off, use its switch in the same place, and days of oil left change at once.
+- The oil price, set in Settings or sent by Home Assistant. Each day keeps the price it had.
+- Days of oil left for the boiler alone, which is how long the oil lasts with the range cooker off.
+- Oil alerts: oil running low (under 21 days), a sudden drop in the tank, no tank reading for a day or one that has stopped changing, and a tank that falls faster than the boiler burns, which is another appliance or a leak. Another alerts you when oil goes that neither the boiler nor a named appliance explains, so a leak is still reported. In simulation a leak of 30 L a day was found within a week.
 - An alert when Radiate can't work out the oil figures. The last known level, the days left and any oil alerts stay in place until it can.
-- Tank settings: capacity, a reserve to leave out of days left, the sensor's step, and the other appliance's name.
+- Tank settings: capacity, a reserve to leave out of days left, the sensor's step, the oil price, and the other appliances.
 - Daily totals for heating plus hot water: burner hours, litres and kWh. The telemetry schema is now 1.2, and its oil consumed metrics use the totals.
 
 ### Fixed

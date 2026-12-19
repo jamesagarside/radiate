@@ -32,6 +32,7 @@ Start with the [project README](../README.md) for what Radiate is and how to try
 - [ADR-0008](adr/0008-security-audit-log.md) (proposed): a security audit log in `radiate.db`, the process log and the export, which names who and from where, the one exception to "no personal data", and never holds a secret.
 - [ADR-0009](adr/0009-home-assistant-sign-in-ticket.md) (proposed): sign in from Home Assistant's panel with a 60-second, single-use ticket from radiate-ha, exchanged for a normal Radiate session; Home Assistant admins become admins, everyone else household.
 - [ADR-0010](adr/0010-valve-auto-only-on-schedule.md) (proposed): a valve runs in `auto` only while its own schedule agrees with Radiate's setpoint, and otherwise holds that setpoint in `heat`.
+- [ADR-0011](adr/0011-no-self-heated-rule.md) (proposed): no "self-heated" rule for a kitchen with a range cooker, and turning the range cooker off changes the oil figures only.
 - [ADR template](adr/template.md): copy it for a new decision.
 
 ## Proposals

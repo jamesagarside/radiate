@@ -791,8 +791,25 @@ How many litres a day the tank falls, whatever uses the oil, with a low and a hi
 Code: `Tank.use`, `oil_tank.measured_use` (`trend`, `usual_litres_per_day`, `carried`), alert `oil.use_up`.
 
 **Other use**:
-Measured use less the boiler's metered use: another appliance on the tank, such as a range cooker, or a leak. A rise above what it usually takes raises an alert, even when the appliance is named.
-Code: `oil_tank.shares`, `Tank.other`, config `tank.other_consumer`, alert `oil.other_use_up`.
+Measured use less the boiler's metered use: the oil appliances on the tank, or a leak.
+Code: `oil_tank.shares`, `Tank.other`.
+
+**Oil appliance**:
+Something besides the boiler that burns oil from the tank, such as a range cooker. The owner names it and says when it is off.
+Code: `Appliance` (`radiate.core.types`), config `tank.appliances`, `oil.appliances` in `state`, `Switches` (`radiate.core.oil`), API `POST /api/v1/appliances/{id}`.
+_Avoid_: other consumer
+
+**Draw**:
+Litres a day the oil appliances take while they are on: measured, learned earlier, or rated by the maker.
+Code: `Draw`, `Tank.normal` (`radiate.core.tank`), `oil.appliances[].basis`, config `rated_l_per_week`.
+
+**Unexplained use**:
+Oil the tank loses that neither the boiler nor an oil appliance accounts for. It may be a leak.
+Code: `Rise` (`radiate.core.tank`), `unexplained` in `oil`, alert `oil.unexplained`.
+
+**Oil costs**:
+Litres times the oil price, for the boiler, each oil appliance and the tank, by day and for the month so far.
+Code: `Costs`, `figures` (`radiate.core.oil`), `oil` in `state`, config `tank.price_per_litre`, API `POST /api/v1/oil-price`.
 
 **Accounting mismatch**:
 The tank and the boiler's metered use disagree by more than the sensor step and the nozzle rating can explain.
@@ -803,8 +820,8 @@ Litres of oil per hour of burner firing, learned from the fall in tank level aga
 Code: `Tank.fit`, `oil_tank.burn_rate`.
 
 **Days of oil left**:
-The tank level, less any reserve, divided by measured use. Until there has been a measured use, divided by the boiler's recent metered use. If something else is known to burn oil, that gives the high figure only.
-Code: `oil_tank.days_left`, `days_left_low`, `days_left_high` and `use_rate`, config `tank.reserve_l`.
+The tank level, less any reserve, divided by measured use. Until there has been a measured use, divided by the boiler's recent metered use. If an oil appliance's draw is known, that is added, and if it isn't, there is only a high figure. A second figure counts the boiler alone.
+Code: `oil_tank.days_left`, `days_left_low`, `days_left_high`, `days_left_boiler_only` and `use_rate`, config `tank.reserve_l`.
 
 ## Safety and fallback
 
