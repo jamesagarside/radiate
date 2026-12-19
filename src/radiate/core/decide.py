@@ -934,7 +934,10 @@ def decide(cfg: HouseConfig, snap: Snapshot, st: EngineState) -> Actions:
     worth_a_burn = POOL_BURNS * bcfg.min_burn_s
     if not eco:
         # Any calling room past the comfort limit, or a long enough predicted burn.
-        demand = max_gap > bcfg.comfort_limit_k or predicted_burn_s >= worth_a_burn
+        burn_s = predicted_burn_s
+        if any(st.rooms[rc.id].gave_up for rc in calling):
+            burn_s = _allocate(cfg, snap, st, calling, for_demand=True).t_star_h * 3600
+        demand = max_gap > bcfg.comfort_limit_k or burn_s >= worth_a_burn
     else:
         # Eco: rooms fire the boiler together. A room on its own waits until it is
         # past its solo threshold (spec 5.8), or until other rooms join it. Once the
@@ -1255,10 +1258,17 @@ def _update_solo(cfg: HouseConfig, st: EngineState, eco: bool, reasons: list[Rea
 def _keeps_burn(rs: RoomState, eco: bool) -> bool:
     """Can this calling room keep the burner on? In eco a setback room keeps only a
     burn it needs itself: past its solo threshold, or heating ahead of its warm period.
-    Nor does a room whose held warm-up ran out of time (`gave_up`)."""
-    if not eco or (rs.use is not RoomUse.SETBACK and not rs.gave_up):
+    In either mode a room whose held warm-up ran out of time (`gave_up`) keeps none."""
+    if not rs.gave_up and not (eco and rs.use is RoomUse.SETBACK):
         return True
     return rs.solo or rs.preheating
+
+
+def _demand_gain(rs: RoomState) -> float:
+    """The heating gain demand is judged with. A held warm-up that got nowhere lowers the
+    learned gain, which would count as more demand, so a room that gave up on one keeps
+    the gain it had when its warm period began."""
+    return max(rs.est.a, rs.late_gain) if rs.gave_up else rs.est.a
 
 
 def _pooled_demand_s(st: EngineState, calling: list[RoomConfig], eco: bool = False) -> float:
@@ -1272,8 +1282,7 @@ def _pooled_demand_s(st: EngineState, calling: list[RoomConfig], eco: bool = Fal
         if eco and rs.use is RoomUse.SETBACK:
             continue
         if rs.temperature is not None:
-            gain = max(rs.est.a, rs.late_gain) if rs.gave_up else rs.est.a
-            total_h += max(0.0, rs.target - rs.temperature) / max(gain, 1e-6)
+            total_h += max(0.0, rs.target - rs.temperature) / max(_demand_gain(rs), 1e-6)
     return total_h * 3600
 
 
@@ -1621,8 +1630,15 @@ def _ensure_sink(
 
 
 def _allocate(
-    cfg: HouseConfig, snap: Snapshot, st: EngineState, rooms: list[RoomConfig]
+    cfg: HouseConfig,
+    snap: Snapshot,
+    st: EngineState,
+    rooms: list[RoomConfig],
+    *,
+    for_demand: bool = False,
 ) -> Allocation:
+    """Share the flow between `rooms`. `for_demand`: only to judge whether a burn is
+    worth it (`_demand_gain`); the valves always open for the gain as learned."""
     items = []
     out = snap.outdoor
     for rc in rooms:
@@ -1636,7 +1652,7 @@ def _allocate(
             AllocRoom(
                 id=rc.id,
                 gap_k=max(0.05, target - temp),
-                a=rs.est.a,
+                a=_demand_gain(rs) if for_demand else rs.est.a,
                 net_loss_kph=net_loss,
                 sets_pace=rc.role is RoomRole.NORMAL and not rs.topup,
                 deadline_h=rs.deadline_s / 3600 if rs.deadline_s is not None else None,

@@ -383,3 +383,23 @@ def test_a_room_that_gave_up_still_holds_the_damp_floor_at_night():
     _, out = run(23 * 60, 30, window(11.6), ECO, st=st, t0=10 * 3600.0)
     assert not st.rooms["bed"].gave_up
     assert any(a.heating_relay for _, a in out)
+
+
+COMFORT = dataclasses.replace(
+    ECO, boiler=dataclasses.replace(ECO.boiler, demand_mode=DemandMode.COMFORT)
+)
+
+
+def test_a_held_warm_up_is_given_up_in_comfort_mode_too():
+    # 17.5 against 18 is inside the comfort limit, so the ordinary rule would not fire.
+    st, out = run(5 * 60, 10 * 60, window(17.5), COMFORT, st=quick_room())
+    burning = [m for m, a in out if a.heating_relay]
+    assert burning[0] <= WARM_FROM + 5 and burning[-1] < WARM_FROM + 3 * 60
+    assert burning == list(range(burning[0], burning[-1] + 1))
+    assert st.rooms["bed"].calling and st.rooms["bed"].gave_up
+
+
+def test_comfort_mode_keeps_heating_a_room_past_its_limit():
+    # 0.8 K short is past the comfort limit (0.5 K): the ordinary rule holds the burn.
+    st, out = run(5 * 60, 10 * 60, window(17.2), COMFORT, st=quick_room())
+    assert out[-1][1].heating_relay and not st.rooms["bed"].gave_up
