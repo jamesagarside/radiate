@@ -20,6 +20,7 @@
 ### Fixed
 
 - A restart no longer makes Radiate forget that burner metering works, which counted relay time as burner time until the next burn. Under 10 minutes of relay time in a day no longer marks the whole day `mixed`.
+- Relay time no longer counts as burner time while the no-heat alert is up, so a boiler lockout or an empty tank doesn't add hours of oil that was never burned. If metering doesn't show that the burner is off, the day is marked as partial, because the time before the alert still counts.
 - A failed tick or a failed save no longer stops the control loop. Radiate logs it, tries again, and raises an alert after 3 failures in a row.
 - Radiate saves its state when it's stopped with SIGTERM, as Docker, Kubernetes and systemd do. It also saves about every minute, not every 5, so a crash loses about a minute of the day's figures.
 - The whole gap after a restart now counts as time Radiate didn't see. Before, up to 5 minutes of it went unreported.

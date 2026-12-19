@@ -634,3 +634,53 @@ def test_a_room_on_its_trv_fallback_is_left_out_of_comfort():
 
     assert set(below(0.0)) == {"kitchen", "bed"}
     assert set(below(6 * 3600.0)) == {"bed"}
+
+
+@pytest.mark.parametrize(("no_heat", "hours"), [(False, 2.0), (True, 0.0)])
+def test_relay_time_is_not_burner_time_while_there_is_no_heat(no_heat, hours):
+    """A lockout or an empty tank: after 24 hours of it the metering proof has lapsed. The
+    oil for such a day is uncertain, so it is partial."""
+    ledger = Ledger()
+    for m in range(121):
+        ledger.update(
+            m * MIN, 0, relay_on=True, firing=True, calling=set(), below={}, no_heat=no_heat
+        )
+    s = ledger.summary(1.0)
+    assert s["burner_hours"] == s["litres"] == hours and s["relay_hours"] == 2.0
+    assert s["partial"] is no_heat
+    assert s["relay_unread_s"] == 0  # it was read: no alert says otherwise
+
+
+def test_a_metered_lockout_is_certain():
+    """While metering still shows the burner off, nothing is in doubt."""
+    ledger = Ledger()
+    for m in range(121):
+        ledger.update(
+            m * MIN,
+            0,
+            relay_on=True,
+            firing=True,
+            calling=set(),
+            below={},
+            heating_burner=False,
+            no_heat=True,
+        )
+    s = ledger.summary(1.0)
+    assert s["basis"] == "firing" and s["burner_hours"] == 0.0 and s["partial"] is False
+
+
+def test_the_day_after_a_lockout_is_whole_again():
+    ledger = Ledger()
+    for m in range(120):
+        ledger.update(
+            m * MIN,
+            0 if m < 60 else 1,
+            relay_on=m < 50,
+            firing=m < 50,
+            calling=set(),
+            below={},
+            no_heat=30 <= m < 50,
+        )
+    closed = ledger.history[-1]
+    assert closed["partial"] is True and closed["burner_hours"] == 0.5
+    assert ledger.summary(None)["partial"] is False

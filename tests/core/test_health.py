@@ -95,6 +95,30 @@ def test_metered_burner_lockout_is_no_heat():
     assert st.rooms["bed"].learning_gate == "no_heat"
 
 
+def test_relay_time_is_not_counted_as_oil_while_the_alert_is_up():
+    st, hist = run(cold, 90)
+    up = sum(no_heat(a) for a in hist)
+    day = st.ledger.summary(None)
+    assert up > 50 and day["partial"] is True
+    # Relay time before the alert counts, as nothing shows yet that the burner is off.
+    assert day["relay_hours"] - day["burner_hours"] == pytest.approx(up / 60, abs=0.04)
+
+
+def test_the_alert_changes_what_is_counted_and_not_what_is_done(monkeypatch):
+    """The same lockout with the alert kept from coming up: every tick asks the same of the
+    relays and the valves."""
+    _, alerted = run(cold, 120)
+    monkeypatch.setattr("radiate.core.health.NO_HEAT_AFTER_S", float("inf"))
+    _, silent = run(cold, 120)
+    assert any(no_heat(a) for a in alerted) and not any(no_heat(a) for a in silent)
+    for a, b in zip(alerted, silent, strict=True):
+        assert (a.heating_relay, a.store_relay, a.valves) == (
+            b.heating_relay,
+            b.store_relay,
+            b.valves,
+        )
+
+
 def test_no_alert_while_every_valve_is_shut():
     # TRVs satisfied by their own thermostat: radiators cannot show heat either way.
     _, hist = run(cold, 60, trv_heating=False)
