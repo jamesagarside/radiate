@@ -364,3 +364,83 @@ def test_nothing_is_offered_without_a_tank_or_on_an_older_server(tmp_path):
     none["state"]["oil"] = {"appliances": []}
     (found,) = run([{**none, "levels": {"days": []}}], tmp_path)
     assert found["offered"] is False and found["line"] == "" and found["burner"] == {}
+
+
+# The view itself (web/src/oil.js), with the page, the server and lit stood in for: it only
+# has to run, as what counts is when it asks for the levels.
+VIEW_SCRIPT = """
+const el = () => ({ dataset: {}, hidden: false, checked: false, textContent: "", clientWidth: 0,
+  addEventListener() {}, querySelectorAll: () => [], get parentElement() { return el(); } });
+const els = new Map();
+globalThis.document = { getElementById: (id) => els.get(id) ?? els.set(id, el()).get(id) };
+const { createOil } = await import(process.argv[1]);
+let input = "";
+for await (const chunk of process.stdin) input += chunk;
+const { steps, ok, fault } = JSON.parse(input);
+let asked = 0, answer = [];
+const settle = () => new Promise((done) => setImmediate(done));
+const view = createOil({
+  transport: { get: (path) => {
+    if (path !== "oil-tank/levels") throw new Error(path);
+    asked += 1;
+    return new Promise((done) => answer.push(() => done({ days: [] })));
+  } },
+  isAuthError: () => false, onAuth() {}, toast() {}, change() {}, lockText: () => "",
+  pendingValue: () => ({ busy: false, error: "", shown: (v) => v }),
+});
+const run = {
+  ok: () => view.update(ok), fault: () => view.update(fault), show: () => view.show(), hide: () => view.hide(),
+  answer: () => answer.splice(0).forEach((f) => f()),
+};
+const counts = [];
+for (const step of steps) { run[step](); await settle(); counts.push(asked); }
+console.log(JSON.stringify(counts));
+process.exit(0);
+"""
+
+
+def asked(bodies, tmp_path, *steps: str) -> list[int]:
+    """How often the open view has asked for the levels, after each step."""
+    (tmp_path / "package.json").write_text('{"type": "module"}')
+    for name in ("oil.js", "oil-words.js"):
+        shutil.copy(WORDS_JS.with_name(name), tmp_path / name)
+    lit = tmp_path / "node_modules" / "lit"
+    (lit / "directives").mkdir(parents=True)
+    (lit / "package.json").write_text('{"type": "module", "main": "index.js"}')
+    (lit / "index.js").write_text(
+        "export const html = () => null, nothing = null, render = () => {};"
+    )
+    (lit / "directives" / "class-map.js").write_text("export const classMap = () => null;")
+    out = subprocess.run(
+        [NODE, "--input-type=module", "-e", VIEW_SCRIPT, (tmp_path / "oil.js").as_uri()],
+        input=json.dumps(
+            {
+                "steps": steps,
+                "ok": bodies["measured"]["state"],
+                "fault": bodies["fault"]["state"],
+            }
+        ),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def test_the_levels_are_fetched_again_when_an_oil_fault_starts_and_when_it_clears(bodies, tmp_path):
+    """A fault hides the daily levels, and the next fetch is otherwise 10 minutes away."""
+    assert bodies["fault"]["state"]["oil_tank"]["fault"] is True
+    steps = ("ok", "show", "answer", "ok", "fault", "answer", "fault", "ok", "answer", "ok")
+    assert asked(bodies, tmp_path, *steps) == [0, 1, 1, 1, 2, 2, 2, 3, 3, 3]
+
+
+def test_a_fault_that_clears_while_the_levels_are_on_their_way_is_not_missed(bodies, tmp_path):
+    steps = ("ok", "show", "answer", "fault", "ok", "answer", "answer", "ok")
+    assert asked(bodies, tmp_path, *steps) == [0, 1, 1, 2, 2, 3, 3, 3]
+
+
+def test_a_fault_fetches_nothing_while_the_oil_view_is_closed(bodies, tmp_path):
+    steps = ("ok", "fault", "ok", "show", "answer", "hide", "fault", "ok")
+    assert asked(bodies, tmp_path, *steps) == [0, 0, 0, 1, 1, 1, 1, 1]
