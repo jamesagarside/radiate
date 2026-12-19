@@ -52,6 +52,7 @@ PERMISSIONS: dict[tuple[str, str], str] = {
     ("GET", "/api/v1/household"): VIEWER,
     ("GET", "/api/v1/settings"): VIEWER,
     ("GET", "/api/v1/layout"): VIEWER,
+    ("GET", "/api/v1/oil-tank/levels"): VIEWER,  # the tank's level day by day
     ("GET", "/api/v1/devices"): VIEWER,
     ("GET", "/api/v1/ha/dashboard"): VIEWER,  # device names, as GET devices shows
     # Every house-file setting, with device addresses, broker and provider details:

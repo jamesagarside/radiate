@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import dataclasses
 import math
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 from radiate.config.schedule import DaySchedule, WeekSchedule
 from radiate.config.site import RoomDevices, SiteConfig
@@ -28,11 +29,18 @@ from radiate.sim.house import SimHouse
 from radiate.sim.reference import OCCUPIED, ROOMS, RoomSpec, build_house, next_change, setpoint
 from radiate.sim.runner import STEP_S, Disturbances, _apply, _apply_disturbances, _snapshot
 
+from .demo_tank import TANK, TANK_FILE, DemoTank
+
 
 class DemoDriver:
     name = "demo"
 
-    def __init__(self, start_hour: float = 5.5, seed: int = 7) -> None:
+    def __init__(
+        self, start_hour: float = 5.5, seed: int = 7, first_day: int | None = None
+    ) -> None:
+        # The calendar day the simulation starts on, as `date.toordinal()`.
+        self.first_day = DEMO_FIRST_DAY if first_day is None else first_day
+        self.tank: DemoTank | None = None  # `demo_runtime` adds one
         self.house: SimHouse = build_house(seed, start_temp=16.5)
         self.house.now = start_hour * 3600
         self.dist = Disturbances(fire_days=frozenset(range(365)))
@@ -50,7 +58,7 @@ class DemoDriver:
         return int((self.house.now % 86400) // 60)
 
     def wall_weekday(self) -> int:
-        return int(self.house.now // 86400) % 7  # simulated day 0 is a Monday
+        return date.fromordinal(self.first_day + int(self.house.now // 86400)).weekday()
 
     def schedules(self) -> dict[str, tuple[str | None, WeekSchedule]]:
         """Each valved room's week: the simulator's, the same every day and named after
@@ -109,11 +117,13 @@ class DemoDriver:
         self, mode: Mode, overrides: dict[str, float], store_boost: bool, fire: set[str]
     ) -> Snapshot:
         self.advance(60.0)
+        if self.tank is not None:
+            self.tank.tick()
         minute = self.wall_minutes()
         weekday = self.wall_weekday()
         snap = _snapshot(self.house, self._reports, minute)
         # Real dates, so closed days and savings read as calendar days.
-        snap.day = DEMO_FIRST_DAY + int(self.house.now // 86400)
+        snap.day = self.first_day + int(self.house.now // 86400)
         snap.mode = mode
         snap.store_boost = store_boost
         for spec in ROOMS:
@@ -319,7 +329,8 @@ def _demo_map(now: float) -> NetworkMap:
     return NetworkMap(routes=routes)
 
 
-# Simulated day 0 is Monday 2 November 2026, so closed days carry real dates.
+# Simulated day 0 is Monday 2 November 2026 unless told otherwise, so closed days carry
+# real dates.
 DEMO_FIRST_DAY = date(2026, 11, 2).toordinal()
 # The demo boiler's nozzle rating, so its days have litres (spec 5.6).
 DEMO_NOZZLE_LPH = 1.4
@@ -362,14 +373,24 @@ def demo_outdoor_mean(day: float) -> float:
     return 4.0 + 3.5 * math.sin(2 * math.pi * day / 11.0)
 
 
-def demo_runtime(start_hour: float = 5.5, seed: int = 7, days: int = 0, record: bool = False):
-    """The demo's runtime: the simulated house, with a household setup kept in memory.
+def demo_runtime(
+    start_hour: float = 5.5,
+    seed: int = 7,
+    days: int = 0,
+    record: bool = False,
+    first_day: int | None = None,
+):
+    """The demo's runtime: the simulated house, with a household setup kept in memory and
+    an oil tank with some history (`demo_tank`).
+
+    Its wall clock is the simulated one, from local midnight on `first_day`
+    (`date.toordinal()`; 2 November 2026 unless given, or with `record`, `days` ago).
 
     With `days`, the demo starts that many simulated days in, with the example
     household set up, so closed days, savings and learning already have a history.
     With `record`, it also records a tick history in memory, as a live house does, so
     the Raw data view has something to search (`radiate serve --demo`; the browser
-    demo has no SQLite).
+    demo has no SQLite). After the warm-up the history ends about now.
     """
     from .bridge import run_sync
     from .runtime import Runtime
@@ -377,38 +398,41 @@ def demo_runtime(start_hour: float = 5.5, seed: int = 7, days: int = 0, record: 
     from .setup import HouseholdSetup, SavedMemory
 
     site = demo_site()
-    rt = Runtime(site.house, DemoDriver(start_hour=start_hour, seed=seed))
+    if first_day is None and record:
+        first_day = demo_today() - int(days)
+    driver = DemoDriver(start_hour=start_hour, seed=seed, first_day=first_day)
+    rt = Runtime(site.house, driver)
+    day0 = date.fromordinal(driver.first_day)
+    base = datetime(day0.year, day0.month, day0.day, tzinfo=ZoneInfo(rt.timezone)).timestamp()
+    rt.wall = lambda: base + driver.clock()
     rt.setup = HouseholdSetup(site, SavedMemory())
     rt.settings_editor = SettingsEditor.start(demo_house_file(), SettingsMemory())
     if record:
-        _record(rt, days)
+        _record(rt)
     if days > 0:
         rt.setup.save(rt, {"household": DEMO_HOUSEHOLD})
         for _ in range(int(days * 1440)):
             run_sync(rt.step())
+    driver.tank = DemoTank(rt)  # after the warm-up, which it would slow
     return rt
 
 
-def _record(rt, days: int) -> None:
-    """Record the demo's ticks in an in-memory state database, on simulated wall time.
+def demo_today(timezone: str = "Europe/London") -> int:
+    """Today, as `date.toordinal()`, where the demo house is."""
+    return datetime.now(ZoneInfo(timezone)).toordinal()
 
-    Simulated midnight on day 0 is local midnight `days` days ago, so after the warm-up
-    the history ends about now, and the clock shown in the UI matches the times in it.
-    """
+
+def _record(rt) -> None:
+    """Record the demo's ticks in an in-memory state database, on simulated wall time."""
     import time
-    from datetime import datetime, timedelta
 
     from .data import SeriesIndex
     from .history import History, Recorder
     from .store import Store
 
-    midnight = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
-    base = (midnight - timedelta(days=days)).timestamp()
-    driver = rt.driver
-    rt.wall = lambda: base + driver.clock()
     store = Store(":memory:")
     history = History(store, DEMO_HISTORY_DAYS)
-    now = driver.clock()
+    now = rt.driver.clock()
     rt.recorder = Recorder(history, int(time.time() * 1000), now, rt.wall(), None, 0.0)
     rt.recorder.index = SeriesIndex(store, history)
 
@@ -425,7 +449,9 @@ def demo_site() -> SiteConfig:
     weeks = {s.id: _week(s) for s in ROOMS if s.trv}
     house = house_config()
     house = dataclasses.replace(
-        house, boiler=dataclasses.replace(house.boiler, nozzle_lph=DEMO_NOZZLE_LPH)
+        house,
+        boiler=dataclasses.replace(house.boiler, nozzle_lph=DEMO_NOZZLE_LPH),
+        tank=TANK,
     )
     return SiteConfig(
         house=house,
@@ -458,6 +484,7 @@ def demo_house_file() -> dict:
         "house": {"timezone": "Europe/London", "dry_run": True, "outdoor_sensor": "temp_outdoor"},
         "mqtt": {"host": "localhost", "port": 1883},
         "boiler": {"nozzle_lph": DEMO_NOZZLE_LPH},
+        "tank": TANK_FILE,
         "schedules": {s.id: {"daily": _week(s).days[0].trvzb()} for s in ROOMS if s.trv},
         "rooms": rooms,
     }

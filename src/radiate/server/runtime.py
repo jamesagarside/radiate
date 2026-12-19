@@ -251,6 +251,7 @@ class Runtime:
     tank_last: LastGood | None = None  # the figures and alerts that last worked
     _tank_faults: dict[str, str] = field(default_factory=dict)  # what fails now, and how
     _tank_codes: set[str] = field(default_factory=set)  # the oil alerts last saved
+    _levels_error: str | None = None  # why the daily levels last failed, logged once
     # What each oil appliance uses and costs (radiate.core.oil): when each was switched
     # (saved with the mode), and the month's days and Home Assistant's oil price.
     switches: Switches = field(default_factory=Switches)
@@ -636,6 +637,21 @@ class Runtime:
         view["fault"] = bool(self._tank_faults)
         view["stale"] = view["stale"] or "reading" in self._tank_faults
         return view
+
+    def oil_tank_levels(self, days: int) -> list[dict]:
+        """The tank's level on each of the last `days` days, for the Oil view's chart.
+        Empty while the tank's figures can't be worked out. Reading it raises no alert."""
+        if "figures" in self._tank_faults:
+            return []
+        try:
+            levels = self.tank.levels(self._today()[0], days)
+        except Exception as err:
+            if repr(err) != self._levels_error:
+                LOG.error("oil tank: could not read the daily levels", exc_info=err)
+            self._levels_error = repr(err)
+            return []
+        self._levels_error = None
+        return levels
 
     def _tank_lph(self) -> float | None:
         """The burner's litres an hour: the nozzle rating, or the rate learned from the tank."""

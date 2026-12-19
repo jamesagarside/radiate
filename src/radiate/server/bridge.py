@@ -21,6 +21,7 @@ from radiate.config.site import HA_PERSON
 from radiate.core import DemandMode, Mode
 from radiate.core.oil import CURRENCY, PRICE_MAX, PRICE_MIN
 from radiate.core.outdoor import OUTDOOR_MAX_C, OUTDOOR_MIN_C, plausible
+from radiate.core.tank import DAYS_KEPT
 from radiate.core.types import RoomConfig, RoomRole
 from radiate.drivers.devices import ScanRefused
 
@@ -237,6 +238,22 @@ def set_oil_price(rt: Runtime, body: Any) -> dict:
         raise RequestError(400, f"source must be text of at most {OUTDOOR_SOURCE_MAX} characters")
     rt.set_oil_price(price, currency, source or None)
     return {"ok": True, "price": rt.oil_view()["price"]}
+
+
+LEVEL_DAYS = 60
+
+
+def oil_tank_levels(rt: Runtime, query: dict) -> dict:
+    """The tank's level on each closed day, oldest first, for a chart. `days` is how many
+    days back to go: 60 unless asked, and at most the 120 the tank keeps."""
+    asked = query.get("days") or LEVEL_DAYS
+    try:
+        days = int(asked)
+    except ValueError:
+        days = 0
+    if not 1 <= days <= DAYS_KEPT:
+        raise RequestError(400, f"days must be a whole number from 1 to {DAYS_KEPT}")
+    return {"days": rt.oil_tank_levels(days)}
 
 
 def set_appliance(rt: Runtime, appliance_id: str, body: Any) -> dict:
@@ -538,6 +555,8 @@ def handle(rt: Runtime, method: str, path: str, body: Any = None) -> dict:
             return export_view(rt)
         if parts == ["ha", "dashboard"]:
             return ha_dashboard(rt, query)
+        if parts == ["oil-tank", "levels"]:
+            return oil_tank_levels(rt, query)
     elif method == "POST":
         if parts == ["devices", "scan"]:
             return scan_network(rt, body)
@@ -598,9 +617,9 @@ class DemoSession:
     """
 
     def __init__(self, start_hour: float = 5.5, seed: int = 7) -> None:
-        from .demo import demo_runtime
+        from .demo import demo_runtime, demo_today
 
-        self.rt = demo_runtime(start_hour=start_hour, seed=seed)
+        self.rt = demo_runtime(start_hour=start_hour, seed=seed, first_day=demo_today())
 
     def step(self, count: int = 1) -> None:
         for _ in range(count):

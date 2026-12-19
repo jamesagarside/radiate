@@ -46,6 +46,7 @@ import math
 import statistics
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from datetime import date
 from typing import Any
 
 from .types import Reason, TankConfig
@@ -618,6 +619,27 @@ class Tank:
             self.last_use = replace(use, status="provisional", trend=None, usual=None, since=None)
             self.since = use.since
         self.learn_draw(cfg)
+
+    def levels(self, today: int, span: int) -> list[dict]:
+        """The level on each of the `span` days before `today` (both `date.toordinal()`),
+        from the first one kept to the last, for a chart. `litres` is None for a day
+        without enough readings, or with Radiate off. `jump`: a refill or a sudden drop
+        happened, so the line breaks before that day."""
+        kept = {d.day: d for d in self.days if today - span <= d.day < today}
+        if not kept:
+            return []
+        out = []
+        for label in range(min(kept), max(kept) + 1):
+            d = kept.get(label)
+            level = d.level if d is not None else None
+            out.append(
+                {
+                    "day": date.fromordinal(label).isoformat(),
+                    "litres": None if level is None else round(level),
+                    "jump": d is not None and d.jump,
+                }
+            )
+        return out
 
     def _make_room(self, label: int, now: float) -> bool:
         """Keep the days in order when the clock was wrong. Returns False for a day that

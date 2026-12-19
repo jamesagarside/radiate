@@ -565,6 +565,14 @@ async def set_oil_tank(request: web.Request) -> web.Response:
     return await _post(request, bridge.set_oil_tank)
 
 
+async def oil_tank_levels(request: web.Request) -> web.Response:
+    """The tank's level day by day, for the Oil view's chart."""
+    try:
+        return web.json_response(bridge.oil_tank_levels(_rt(request), dict(request.query)))
+    except bridge.RequestError as err:
+        raise _http_error(err) from err
+
+
 async def set_oil_price(request: web.Request) -> web.Response:
     return await _post(request, bridge.set_oil_price)
 
@@ -826,6 +834,7 @@ def create_app(
             web.post("/api/v1/ha/persons", set_ha_persons),
             web.post("/api/v1/outdoor", set_outdoor),
             web.post("/api/v1/oil-tank", set_oil_tank),
+            web.get("/api/v1/oil-tank/levels", oil_tank_levels),
             web.post("/api/v1/oil-price", set_oil_price),
             web.post("/api/v1/appliances/{appliance_id}", set_appliance),
             web.get("/api/v1/settings", settings),
