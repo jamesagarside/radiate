@@ -19,4 +19,5 @@ configuration:
     description: Optional. An OTLP/HTTP collector to send metrics and decision logs to, such as Elastic's managed OTLP endpoint. The base URL; Radiate adds /v1/metrics and /v1/logs.
   otlp_api_key:
     name: OpenTelemetry API key
-    description: Optional. Sent as "Authorization: ApiKey <key>", as Elastic's managed OTLP endpoint expects.
+    description: >-
+      Optional. Sent as "Authorization: ApiKey <key>", as Elastic's managed OTLP endpoint expects.
