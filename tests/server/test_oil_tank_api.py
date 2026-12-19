@@ -10,7 +10,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from test_outdoor_api import H, Wall, codes, make
 
 from radiate.config import ConfigError, parse_site
-from radiate.core.tank import Tank, TankDay
+from radiate.core.tank import Jump, Tank, TankDay
 from radiate.core.types import TankConfig
 from radiate.server.app import create_app
 from radiate.server.bridge import DemoSession, RequestError, handle
@@ -202,3 +202,219 @@ def test_the_browser_demo_accepts_a_reading():
     reply = json.loads(s.request("POST", "oil-tank", json.dumps({"litres": 1200})))
     assert reply["status"] == 200
     assert reply["body"]["oil_tank"]["reading_litres"] == 1200
+
+
+# --- when the figures can't be worked out ----------------------------------------------
+
+
+def broken(*_args, **_kw):
+    raise ZeroDivisionError("bad days")
+
+
+def oil(rt) -> dict[str, str]:
+    found = rt.describe()["alert_details"]
+    return {a["code"]: a["message"] for a in found if a["code"].startswith("oil.")}
+
+
+async def tank_with(litres, path=None, wall=None):
+    """A runtime whose tank has fallen by 7.6 L a day to `litres`."""
+    rt = make(store=Store(path or ":memory:"), wall=wall or Wall())
+    rt.restore()
+    rt.cfg = replace(rt.cfg, tank=TankConfig(other_consumer="Range cooker"))
+    rt.tank.days = [TankDay(i, litres + 7.6 * (15 - i), 1.25, True) for i in range(16)]
+    for _ in range(3):
+        rt.wall.t += 900
+        post(rt, litres)
+    await rt.step()
+    return rt
+
+
+@pytest.mark.parametrize("where", ["view", "alerts"])
+async def test_a_fault_keeps_the_low_oil_alert_and_the_last_figures(where, monkeypatch):
+    rt = await tank_with(120)
+    good = rt.describe()["oil_tank"]
+    assert list(oil(rt)) == ["oil.low"] and not good["stale"] and not good["fault"]
+    monkeypatch.setattr(Tank, where, broken)
+    rt.wall.t += 60
+    await rt.step()
+    tank, alerts = rt.describe()["oil_tank"], oil(rt)
+    assert list(alerts) == ["oil.fault", "oil.low"]
+    assert alerts["oil.fault"] == (
+        "Radiate can't work out the oil figures. The last known level was 120 L on "
+        "18 November. Heating carries on as normal. Check the level at the tank, and "
+        "Radiate's log for the cause"
+    )
+    assert tank["fault"] and tank["stale"]
+    for key in ("level_litres", "days_left", "days_left_low", "measured_use", "source"):
+        assert tank[key] == good[key]
+    # Days left go on counting down, in the alert as well.
+    rt.wall.t += 5 * 86400
+    await rt.step()
+    tank = rt.describe()["oil_tank"]
+    assert tank["days_left"] == good["days_left"] - 5
+    assert tank["age_s"] == good["age_s"] + 5 * 86400 + 60
+    assert f"{tank['days_left_low']} to {tank['days_left_high']} days" in oil(rt)["oil.low"]
+
+
+async def test_the_fault_alert_clears_when_the_figures_work_again(monkeypatch, caplog):
+    rt = await tank_with(120)
+    for _ in range(2):  # a fault that comes back is logged again
+        with monkeypatch.context() as patch:
+            patch.setattr(Tank, "use", broken)
+            for _ in range(3):
+                rt.wall.t += 60
+                await rt.step()
+            assert "oil.fault" in oil(rt)
+        post(rt, 98)
+        rt.wall.t += 60
+        await rt.step()
+        tank = rt.describe()["oil_tank"]
+        assert list(oil(rt)) == ["oil.low"]
+        assert not tank["fault"] and not tank["stale"]
+        assert tank["reading_litres"] == 98
+    faults = [r for r in caplog.records if r.message.startswith("oil tank: could not")]
+    assert len(faults) == 2
+
+
+async def test_low_oil_is_still_reported_when_it_runs_low_during_a_fault(monkeypatch):
+    rt = await tank_with(220)
+    assert not oil(rt)
+    monkeypatch.setattr(Tank, "view", broken)
+    await rt.step()
+    assert list(oil(rt)) == ["oil.fault"]
+    rt.wall.t += 12 * 86400
+    await rt.step()
+    assert list(oil(rt)) == ["oil.fault", "oil.low"]
+
+
+async def test_a_suspected_leak_stays_up_through_a_fault(monkeypatch):
+    rt = await tank_with(1000)
+    rt.tank.drops = [Jump(rt.wall(), 1300.0, 1000.0)]
+    await rt.step()
+    before = oil(rt)
+    assert list(before) == ["oil.sudden_drop"]
+    monkeypatch.setattr(Tank, "view", broken)
+    await rt.step()
+    assert oil(rt)["oil.sudden_drop"] == before["oil.sudden_drop"]
+
+
+async def test_the_last_figures_survive_a_restart_during_a_fault(tmp_path, monkeypatch):
+    wall, path = Wall(), tmp_path / "radiate.db"
+    rt = await tank_with(120, path, wall)
+    good = rt.describe()["oil_tank"]
+    monkeypatch.setattr(Tank, "view", broken)
+    wall.t += 60
+    await rt.step()
+    again = make(store=Store(path), wall=wall)
+    again.restore()
+    await again.step()
+    assert list(oil(again)) == ["oil.fault", "oil.low"]
+    assert again.describe()["oil_tank"]["days_left"] == good["days_left"]
+
+
+async def test_a_saved_tank_that_cannot_be_read_falls_back_to_the_last_good_one(tmp_path, caplog):
+    wall, path = Wall(), tmp_path / "radiate.db"
+    rt = await tank_with(120, path, wall)
+    good = rt.describe()["oil_tank"]
+    rt.store.put("oil_tank", {**rt.tank.dump(), "days": [["x"]]})
+    again = make(store=Store(path), wall=wall)
+    again.restore()
+    again.cfg = rt.cfg
+    await again.step()
+    assert list(oil(again)) == ["oil.low"]
+    assert again.describe()["oil_tank"] == good
+    assert "saved state can't be read" in caplog.text
+
+
+@pytest.mark.parametrize("saved", [None, 3, {}, {"at": "x"}, {"at": 1.0, "view": {}, "alerts": 0}])
+async def test_unusable_last_figures_are_left_out(tmp_path, saved, monkeypatch):
+    wall, path = Wall(), tmp_path / "radiate.db"
+    rt = await tank_with(120, path, wall)
+    rt.store.put("oil_tank_last", {"last": saved})
+    monkeypatch.setattr(Tank, "alerts", broken)
+    again = make(store=Store(path), wall=wall)
+    again.restore()
+    await again.step()
+    assert oil(again) == {
+        "oil.fault": "Radiate can't work out the oil figures. Heating carries on as normal. "
+        "Check the level at the tank, and Radiate's log for the cause"
+    }
+    tank = again.describe()["oil_tank"]
+    assert tank["level_litres"] is None and tank["stale"] and tank["fault"]
+
+
+async def test_a_reading_that_cannot_be_taken_is_a_fault_until_one_is(monkeypatch):
+    rt = await tank_with(1000)
+    with monkeypatch.context() as patch:
+        patch.setattr(Tank, "report", broken)
+        reply = post(rt, 980)
+        assert reply["taken"] is False and reply["oil_tank"]["level_litres"] == 1000
+        await rt.step()
+        assert list(oil(rt)) == ["oil.fault"]
+        assert rt.describe()["oil_tank"]["stale"]
+    rt.wall.t += 900
+    assert post(rt, 980)["taken"]
+    await rt.step()
+    assert not oil(rt) and not rt.describe()["oil_tank"]["stale"]
+
+
+async def test_a_tank_that_cannot_be_saved_is_a_fault_and_keeps_what_was(monkeypatch):
+    rt = await tank_with(120)
+    saved = rt.store.get("oil_tank")[0]
+    monkeypatch.setattr(Tank, "dump", broken)
+    rt.wall.t += 900
+    assert post(rt, 120)["oil_tank"]["fault"]
+    await rt.step()
+    assert list(oil(rt)) == ["oil.fault", "oil.low"]
+    assert rt.store.get("oil_tank")[0] == saved
+
+
+async def test_a_day_that_cannot_be_recorded_is_a_fault_until_one_is(tmp_path, monkeypatch):
+    wall, path = Wall(), tmp_path / "radiate.db"
+    rt = await tank_with(1000, path, wall)
+    with monkeypatch.context() as patch:
+        patch.setattr(Tank, "close_day", broken)
+        rt.wall.t += 24 * 3600
+        await rt.step()
+    post(rt, 1000)
+    await rt.step()
+    assert oil(rt)["oil.fault"].startswith("Radiate couldn't record the last day's oil use, so")
+    tank = rt.describe()["oil_tank"]
+    assert tank["fault"] and not tank["stale"]  # the level is live
+    again = make(store=Store(path), wall=wall)
+    again.restore()
+    await again.step()
+    assert "oil.fault" in oil(again)
+    rt.wall.t += 24 * 3600
+    post(rt, 1000)
+    await rt.step()
+    await rt.step()
+    assert not oil(rt)
+
+
+async def test_forgetting_the_sensor_ends_the_fault(monkeypatch):
+    rt = await tank_with(120)
+    monkeypatch.setattr(Tank, "view", broken)
+    await rt.step()
+    assert "oil.fault" in oil(rt)
+    monkeypatch.undo()
+    handle(rt, "POST", "oil-tank", {"litres": None})
+    await rt.step()
+    assert not oil(rt) and rt.describe()["oil_tank"]["level_litres"] is None
+
+
+async def test_a_fault_changes_nothing_radiate_does(monkeypatch):
+    plain, faulty = make(wall=Wall()), await tank_with(120)
+    plain.wall.t = faulty.wall.t
+    await plain.step()
+    monkeypatch.setattr(Tank, "view", broken)
+    for _ in range(30):
+        for rt in (plain, faulty):
+            rt.wall.t += 60
+        a, b = await plain.step(), await faulty.step()
+        assert (a.heating_relay, a.store_relay, a.valves) == (
+            b.heating_relay,
+            b.store_relay,
+            b.valves,
+        )
+    assert list(oil(faulty)) == ["oil.fault", "oil.low"]

@@ -528,7 +528,7 @@ class Tank:
         n = len(days)
 
         def broken(i: int, j: int) -> bool:
-            return any(x in jumps for x in range(days[i] + 1, days[j] + 1))
+            return any(days[i] < x <= days[j] for x in jumps)
 
         def fall(i: int, j: int) -> float:
             return levels[days[i]] - levels[days[j]]
@@ -918,16 +918,9 @@ class Tank:
     def alerts(self, view: dict[str, Any], now: float) -> list[Reason]:
         """What the householder should know, from `view`."""
         found: list[Reason] = []
-        left, pending = view["days_left_low"], view["measured_use"]["step_pending"]
-        if left is None or pending:  # the low figure counts what may be a one-off
-            left = view["days_left"]
-        if left is not None:
-            least = LOW_CLEAR_DAYS if self.low else LOW_DAYS
-            self.low = left < least or (self.low and pending)
-        elif view["days_left_high"] is not None and view["days_left_high"] < LOW_DAYS:
-            left, self.low = view["days_left_high"], True
+        self.low, left = is_low(view, self.low)
         if self.low:
-            found.append(Reason("oil.low", _low_text(view), None, {"days_left": left}))
+            found.append(Reason("oil.low", low_text(view), None, {"days_left": left}))
         drop = self.drops[-1] if self.drops else None
         refilled = bool(self.refills and drop and self.refills[-1].at > drop.at)
         if drop and not refilled and now - drop.at <= DROP_ALERT_S:
@@ -1050,6 +1043,8 @@ class Tank:
                 for d in tank.days:
                     d.level = None
         except (TypeError, ValueError, OverflowError, LookupError):
+            return cls()
+        if tank.level is not None and not 0 <= tank.level <= MAX_LITRES:
             return cls()
         if any(d.whole and d.firing_h is None for d in tank.days):
             return cls()
@@ -1361,7 +1356,19 @@ def _mismatch_text(view: dict[str, Any]) -> str | None:
     return None
 
 
-def _low_text(view: dict[str, Any]) -> str:
+def is_low(view: dict[str, Any], was: bool) -> tuple[bool, int | None]:
+    """Whether the oil is running low, and the days left that says so."""
+    left, pending = view["days_left_low"], view["measured_use"]["step_pending"]
+    if left is None or pending:  # the low figure counts what may be a one-off
+        left = view["days_left"]
+    if left is not None:
+        return left < (LOW_CLEAR_DAYS if was else LOW_DAYS) or (was and pending), left
+    if view["days_left_high"] is not None and view["days_left_high"] < LOW_DAYS:
+        return True, view["days_left_high"]
+    return was, None
+
+
+def low_text(view: dict[str, Any]) -> str:
     low, high = view["days_left_low"], view["days_left_high"]
     if low is None and view["days_left"] is None:
         left = "at most " + (f"{high} days left" if high is not None else "a few weeks left")

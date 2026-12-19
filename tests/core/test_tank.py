@@ -4,6 +4,7 @@ boiler's share, the burn rate and alerts."""
 from __future__ import annotations
 
 import random
+import time
 
 import pytest
 
@@ -599,4 +600,17 @@ def test_restore_of_a_tank_saved_by_1_2_works_out_its_level():
 
 def test_restore_of_unusable_data_is_an_empty_tank():
     assert Tank.restore(None) == Tank()
+    assert Tank.restore({**Tank().dump(), "level": 1e30, "level_at": 5.0}) == Tank()
     assert Tank.restore({"readings": [["x"]]}) == Tank()
+
+
+@pytest.mark.parametrize("at", [0, 6, 15])
+def test_a_day_label_far_out_of_place_does_not_hold_up_the_figures(at):
+    """A clock that was decades out, or a damaged save: working through every day between
+    would stop the tick without an error to catch."""
+    tank = Tank(days=[TankDay(i, 1000 - 7.6 * i, 1.2, True) for i in range(16)])
+    tank.days[at].day = 10**30 if at else -(10**30)
+    tank.days.sort(key=lambda d: d.day)
+    began = time.perf_counter()
+    tank.view(0.0, [], 1.64, str)
+    assert time.perf_counter() - began < 1
