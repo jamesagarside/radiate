@@ -29,6 +29,7 @@ from radiate.config.household import household_section
 from radiate.config.settings import (
     SECTIONS,
     Section,
+    env_names,
     field_view,
     flatten,
     lookup,
@@ -392,6 +393,9 @@ class SettingsEditor:
             not isinstance(value, list) or not all(isinstance(v, dict) for v in value)
         ):
             return "must be a list of objects"
+        if s.kind == "items" and any(env_names(v) for item in value for v in item.values()):
+            # It would show a secret as the appliance's name.
+            return "only the house file can take a value from the environment"
         if s.kind == "use" and not isinstance(value, (str, dict)):
             return "must be in_use, occasional or unused, or weekdays and weekend"
         return None

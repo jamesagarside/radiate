@@ -536,8 +536,8 @@ def _appliances(ctx: _Ctx, raw: Any, rooms: list[RoomConfig]) -> tuple[Appliance
         aid = ctx.get(item, "id", str, "", q) or slug(name)
         if not _ID.match(aid):
             ctx.err(f"{q}id", "lower-case letters, digits and underscores only")
-        if aid in {a.id for a in found}:
-            ctx.err(f"{q}id", f"{aid!r} is used twice")
+        elif aid in {a.id for a in found}:
+            ctx.err(f"{q}id", "another appliance has this id")
         kind = ctx.get(item, "kind", str, APPLIANCE_KINDS[0], q)
         if kind not in APPLIANCE_KINDS:
             ctx.err(f"{q}kind", "must be " + ", ".join(APPLIANCE_KINDS))

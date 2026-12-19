@@ -277,6 +277,7 @@ def test_a_wrong_appliance_in_settings_names_its_key(tmp_path):
     for value, path in (
         ([{"name": "Range cooker", "room": "lounge"}], "tank.appliances[0].room"),
         ("Range cooker", "tank.appliances"),
+        ([{"name": "${RADIATE_SHELLY_PASSWORD}"}], "tank.appliances"),
     ):
         with pytest.raises(RequestError) as err:
             put(rt, {"tank.appliances": value})
