@@ -598,7 +598,7 @@ def _apply(house: SimHouse, actions: Actions) -> None:
         trv = house.rooms[rid].radiator.trv
         if trv is None:
             continue
-        trv.setpoint = v.setpoint
+        trv.govern(v.setpoint, int((house.now % DAY) // 60))
         trv.opening_degree = v.opening
         trv.closing_degree = v.closing
         if v.external_temperature is not None:

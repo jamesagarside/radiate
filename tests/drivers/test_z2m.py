@@ -9,6 +9,7 @@ from radiate.drivers.z2m import (
     parse_availability,
     parse_rejection,
     reading_age,
+    scheduled_setpoint,
 )
 
 TRV_STATE = {
@@ -151,6 +152,91 @@ def test_reconciler_resends_then_gives_up():
     # A new target clears the failure.
     (write,) = w.plan(action(opening=70), echo, 1000.0)
     assert write.payload == {"valve_opening_degree": 70} and not w.failed
+
+
+def test_a_failed_setting_is_retried_and_clears_when_it_lands():
+    store = DeviceStore("z", {"t"})
+    w = TrvWriter("t", remote_sensor=True)
+    store.handle("z/t", json.dumps({**TRV_STATE, "valve_opening_degree": 30}), 0.0)
+    for now in (0.0, 301.0, 602.0, 903.0):
+        w.plan(action(), store.get("t"), now)
+    assert "valve_opening_degree" in w.failed
+    assert w.plan(action(ext=None), store.get("t"), 1800.0) == []  # not every tick
+    (write,) = w.plan(action(ext=None), store.get("t"), 602.0 + 3600)
+    assert write.payload == {"valve_opening_degree": 60}
+    assert "valve_opening_degree" in w.failed  # reported until it lands
+    store.handle("z/t", json.dumps(TRV_STATE), 4300.0)
+    assert w.plan(action(ext=None), store.get("t"), 4310.0) == [] and not w.failed
+
+
+# --- `auto` and `heat` (ADR-0010) ---------------------------------------------------------
+
+
+class Trvzb:
+    """How a TRVZB takes `system_mode` and a setpoint, from the reference install's log: a
+    setpoint written in `auto` drops it to `heat`; entering `auto` applies its schedule."""
+
+    def __init__(self, scheduled: float):
+        self.scheduled, self.mode, self.setpoint, self.changes = scheduled, "heat", 16.0, 0
+        self.store = DeviceStore("z", {"t"})
+
+    def take(self, writes, now: float):
+        for write in writes:
+            for key, value in write.payload.items():
+                before = self.mode
+                if key == "system_mode":
+                    self.mode = value
+                    if value == "auto":
+                        self.setpoint = self.scheduled
+                elif key == "occupied_heating_setpoint":
+                    self.setpoint, self.mode = value, "heat"
+                self.changes += self.mode != before
+        state = {"system_mode": self.mode, "occupied_heating_setpoint": self.setpoint}
+        self.store.handle("z/t", json.dumps({**TRV_STATE, **state}), now)
+
+    def run(self, w, setpoint, start, minutes, believed=None):
+        believed = self.scheduled if believed is None else believed
+        for m in range(start, start + minutes):
+            echo = self.store.get("t") if m else None
+            act = action(setpoint=setpoint, ext=None)
+            self.take(w.plan(act, echo, m * 60.0, scheduled=believed), m * 60.0)
+
+
+def test_a_setpoint_off_the_schedule_holds_in_heat_without_flapping():
+    trv, w = Trvzb(scheduled=16.0), TrvWriter("t", remote_sensor=True)
+    trv.run(w, 20.5, 0, 180)
+    assert (trv.mode, trv.setpoint, trv.changes) == ("heat", 20.5, 0)
+    assert not w.failed
+
+
+def test_back_on_the_schedule_the_trv_returns_to_auto_and_stays():
+    trv, w = Trvzb(scheduled=16.0), TrvWriter("t", remote_sensor=True)
+    trv.run(w, 20.5, 0, 30)
+    trv.run(w, 16.0, 30, 180)
+    assert (trv.mode, trv.setpoint, trv.changes) == ("auto", 16.0, 1)
+    # Its schedule moves on by itself, in step with Radiate's setpoint.
+    trv.scheduled = trv.setpoint = 20.0
+    trv.run(w, 20.0, 210, 180)
+    assert (trv.mode, trv.setpoint, trv.changes) == ("auto", 20.0, 1)
+    assert not w.failed
+
+
+def test_a_trv_whose_schedule_disagrees_is_held_in_heat():
+    # Its clock is out, or it lost the schedule: Radiate's setpoint wins, without a flap.
+    trv, w = Trvzb(scheduled=12.0), TrvWriter("t", remote_sensor=True)
+    trv.run(w, 18.0, 0, 55, believed=18.0)
+    assert (trv.mode, trv.setpoint) == ("heat", 18.0)
+    assert trv.changes == 2  # into `auto` once, and out again
+    assert not w.failed
+
+
+def test_scheduled_setpoint():
+    week = parse_week("00:00/16 07:00/20 22:00/16").trvzb_payload()
+    assert scheduled_setpoint(week, 0, 0) == 16
+    assert scheduled_setpoint(week, 6, 7 * 60) == 20
+    assert scheduled_setpoint(week, 3, 23 * 60) == 16
+    assert scheduled_setpoint({}, 0, 0) is None
+    assert scheduled_setpoint({"weekly_schedule_monday": "nonsense"}, 0, 0) is None
 
 
 def test_setpoint_reasserted_after_trv_schedule_transition():

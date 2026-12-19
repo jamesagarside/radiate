@@ -52,6 +52,23 @@ Seeds 1 to 9, 5 days, 3 measured, against the rule before:
 
 On seeds 1 to 3 alone the median arrival spread rises from 17 to 28 minutes and relay starts from 11.3 to 13.0: holding a room open longer gets it there sooner than the others, so arrivals are less even and a few more burns start. Holding rises as well cut changes by about half but re-learned 7 rooms over the nine seeds. Holds of 20 to 45 minutes cut changes by 23 to 36 %; each of 20, 25, 30, 35 and 45 minutes tripped one or two of the seed-specific checks in `tests/sim` (false re-learning on seeds 1 to 3, the leak flagged within three days on seed 3, six rooms ready in the suggestions run), which 40 minutes passes. Those checks are sensitive to small changes in the closed loop, so treat the choice of 40 as tuned, not derived.
 
+## Valves that leave `auto`
+
+19 December 2026. The simulated valve now behaves as the TRVZBs on the reference install do ([ADR-0010](adr/0010-valve-auto-only-on-schedule.md)): it follows its own schedule only while that agrees with Radiate, and otherwise holds Radiate's setpoint in `heat`. Before, its schedule replaced Radiate's setpoint for up to a minute at each transition. The headline table above was run before this change. Radiate's figures before and after, per seed (`radiate sim --days 5`):
+
+| Seed | Comfort deficit (K·h) | Median arrival spread (min) | Relay starts | Mean relay burn (min) | Burner starts | Burner hours |
+|---|---|---|---|---|---|---|
+| 1 | 21.5 to 17.9 | 12 to 26 | 13 to 10 | 170 to 220 | 101 to 97 | 24.9 to 24.9 |
+| 2 | 23.3 to 16.3 | 44 to 52 | 12 to 11 | 182 to 199 | 94 to 99 | 25.1 to 24.9 |
+| 3 | 19.5 to 21.9 | 29 to 18 | 14 to 12 | 156 to 180 | 95 to 92 | 24.9 to 24.7 |
+| 4 | 21.0 to 21.8 | 39 to 28 | 13 to 13 | 165 to 165 | 96 to 96 | 24.8 to 24.6 |
+| 5 | 17.5 to 19.6 | 37 to 47 | 11 to 10 | 199 to 217 | 98 to 93 | 24.8 to 24.8 |
+| 6 | 21.9 to 20.2 | 55 to 58 | 11 to 10 | 198 to 215 | 95 to 96 | 24.7 to 24.4 |
+
+Relay starts fall or stay the same on every seed. Comfort and arrival spread move both ways.
+
+The same change to Radiate lets a room finish a warm-up that its warm period overtook ([spec 5.8](spec.md#58-room-use-in-demand)). On its own it changes none of the figures above, and in `radiate sim-efficiency` only the `owner_cold` scenario, where relay starts go from 115 to 114 and the warm-period deficit from 13,054 to 13,180 K·min. These scenarios have no quiet hours, which is where the reference install needed it. `owner_cold` failed the damp floor check before these changes and still does: 17 room-minutes below 12 °C a run before, 4 with the warm-up change alone, 34 with both.
+
 ## Burner metering
 
 23 November 2026. The simulator now reports the burner firing on each channel, as the reference install's Shelly power reading does (`run(metering=False)` leaves it out). Radiate's headline before and after, per seed:

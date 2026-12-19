@@ -25,7 +25,15 @@ from radiate.core.types import HouseConfig, RoomRole
 from . import devices as health
 from .devices import DeviceHealth, HealthLimits, NetworkScan, ScanRefused
 from .shelly import DEFAULT_UNUSED_C, ShellyBoiler, fallback_heating_windows
-from .z2m import DeviceStore, TrvWriter, Write, is_available, reading_age, trv_get_payload
+from .z2m import (
+    DeviceStore,
+    TrvWriter,
+    Write,
+    is_available,
+    reading_age,
+    scheduled_setpoint,
+    trv_get_payload,
+)
 
 LOG = logging.getLogger(__name__)
 NEVER = 1e9
@@ -313,6 +321,8 @@ class LiveDriver:
                 opening = trv.number("valve_opening_degree")
                 inp.opening_echo = None if opening is None else round(opening)
                 inp.trv_rejected = self._rejected(rc.id)
+                sensor_in_use = trv.values.get("temperature_sensor_select")
+                inp.trv_on_room_sensor = sensor_in_use == "remote_temperature"
             else:
                 inp.trv_available = False
             window = self.devices.get(dev.window)
@@ -381,7 +391,8 @@ class LiveDriver:
 
     async def apply(self, actions: Actions) -> None:
         now = self.clock()
-        weekday = self._local().weekday()
+        local = self._local()
+        weekday, minute = local.weekday(), local.hour * 60 + local.minute
         for rid, action in actions.valves.items():
             writer = self.writers.get(rid)
             if writer is None:
@@ -390,7 +401,8 @@ class LiveDriver:
             mirror = self._mirror(rid)
             info = self.devices.bridge_devices.get(writer.device)
             exposes = info.exposes if info is not None else None
-            for write in writer.plan(action, echo, now, mirror, exposes):
+            scheduled = scheduled_setpoint(mirror, weekday, minute)
+            for write in writer.plan(action, echo, now, mirror, exposes, scheduled):
                 self._send(write)
         self._last_heating, self._last_store = actions.heating_relay, actions.store_relay
         # Safe mode with no burn of Radiate's own: stop commanding the relay and stop

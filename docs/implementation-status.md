@@ -78,10 +78,10 @@ Top remaining gaps, most important first:
 | 4.4 Lockshield cap `L_r` | done | `core/decide.py` `_record_lockshield` | 90th percentile of a decaying histogram (about 23 firing hours half-life), written whenever a room is not allocated. The spec now describes this instead of a 7 day window written in safe mode |
 | 4.5 Governed mode settings | done | `drivers/z2m.py` `TrvWriter` | |
 | 4.5 TRV setpoint in the TRV's frame, call bias, sink lead | done | `core/decide.py` `_trv_setpoint` | Rounded to 0.5 K, clamped 4 to 35 °C. Internal-sensor rooms also get their mirrored schedule in this frame (`drivers/live.py` `_mirror`). The TRVZB's own hysteresis (assumed 0.5 K) needs checking on the pilot valve |
-| 4.5 Schedule mirror into the TRVZB | done | `drivers/z2m.py`, `config/schedule.py` | |
+| 4.5 Schedule mirror into the TRVZB | done | `drivers/z2m.py` `TrvWriter`, `scheduled_setpoint`, `config/schedule.py` | `auto` only while the schedule's setpoint is Radiate's, `heat` otherwise ([ADR-0010](adr/0010-valve-auto-only-on-schedule.md), proposed) |
 | 4.5 Write discipline (3 % step, 10 min, 15 % exception) | done | `core/decide.py` `_discipline` | With the opening hold: a lower limit waits 40 min within a call (`OPENING_HOLD_S`), measured in `docs/simulation.md` |
 | 4.5 Close bump | done | `core/decide.py`, `drivers/z2m.py` | |
-| 4.5 Reconciler, 3 attempts then a diagnostic | done | `drivers/z2m.py`, `drivers/live.py` `alerts` | |
+| 4.5 Reconciler, 3 attempts then a diagnostic | done | `drivers/z2m.py`, `drivers/live.py` `alerts` | Then one attempt an hour; the diagnostic clears when the value lands |
 | 4.5 Summer valve exercise | missing | | |
 | 4.5 Per-valve `actuation_enabled`, global dry run | done | `config/site.py`, `drivers/live.py` | |
 | 4.6 Gate: sensor fresh | done | `core/decide.py` | `sensor_stale` while a normal room uses its TRV fallback and for the 15 min slope window after; `learning.learn_on_trv_fallback: true` keeps learning |
@@ -145,7 +145,7 @@ Top remaining gaps, most important first:
 
 | Failure | Status | Where | Note |
 |---|---|---|---|
-| Room sensor stale | done | `core/decide.py` `_on_trv_fallback`, `_topup_candidates`, `_ensure_sink` | Falls back to the TRV reading and stops sending external temperature; learning pauses (`sensor_stale`) unless `learning.learn_on_trv_fallback` is `true`. On the fallback the room holds the damp floor only, override or not: no optimum start, no burn extension, a heat sink only as the last resort (`boiler.fallback_sink`), reason `demand.sensor_stale`. Applied pending open question 17. A TRV reading that stays the same while Zigbee2MQTT republishes it still counts as fresh: not detected |
+| Room sensor stale | done | `core/decide.py` `_on_trv_fallback`, `_topup_candidates`, `_ensure_sink` | Falls back to the TRV reading and stops sending external temperature; learning pauses (`sensor_stale`) unless `learning.learn_on_trv_fallback` is `true`. On the fallback the room holds the damp floor only, override or not: no optimum start, no burn extension, a heat sink only as the last resort (`boiler.fallback_sink`), reason `demand.sensor_stale`. Applied pending open question 17. A TRV reading that stays the same while Zigbee2MQTT republishes it still counts as fresh: not detected. A room on the fallback is left out of comfort minutes and the comfort deficit |
 | TRV offline | partial | `core/decide.py`, `drivers/live.py` | Alert raised, learning paused; with a fresh room sensor it still counts for demand (fail warm), and stops counting if heat doesn't warm it; not counted as possibly open in the supply factor |
 | Fail warm: warn when a saved household hides the house file's | done | `config/site.py` `shadowed_household_keys`, `server/setup.py`, `cli.py` | Precedence unchanged; `check-config`, the start-up log and `GET /api/v1/household` name the hidden settings |
 | Fail warm: room sensor plausibility | done | `core/decide.py` `_implausible_sensors` | Out of range or frozen while its TRV and other rooms move: treated as missing. Hard frost from a room sensor needs a second source. No check of a sensor that reads plausibly but wrong (on a shelf by the radiator) |
@@ -160,7 +160,7 @@ Top remaining gaps, most important first:
 | Home Assistant down | done | | Control does not depend on HA |
 | Internet down, telemetry buffered 7 days | done | `server/store.py` `SqliteQueue` | |
 | Boiler lockout or out of oil | done | `core/health.py` `NoHeat`, `core/decide.py` | Simulated empty tank caught within 3 h; no false alarms over 3 seeds and the cold scenario. Thresholds are simulator-tuned: check on the real house |
-| Valve stuck or calibration lost | partial | `core/health.py` `ValveCheck`, `core/decide.py` | "No warming in 3 burns" done and saved across restarts; simulated seized valve flagged within a day, no false flags over 3 seeds and the cold scenario. "Rise with valve closed" done (`valve.leaking`, 1 K TRV rise against the room in 2 of 5 burns, saved across restarts): a 20 % leak on the dining radiator is flagged within two days on seeds 1 to 3, with no false flags over 3 seeds and the cold scenario. Leaks on the far bedrooms and the bathroom pass too little water to show. The 1 K threshold is simulator-tuned and the simulator has no heat conducted up the valve body: check on the real house. Recalibration offer missing |
+| Valve stuck or calibration lost | partial | `core/health.py` `ValveCheck`, `core/decide.py` | "No warming in 3 burns" done and saved across restarts. A TRV on the room sensor (`RoomInput.trv_on_room_sensor`) is judged on its room's rise while it calls, and its alert clears the same way; checked by replaying the reference install's ticks of 7 to 19 December 2026. Leaks are not detected on such a TRV; simulated seized valve flagged within a day, no false flags over 3 seeds and the cold scenario. "Rise with valve closed" done (`valve.leaking`, 1 K TRV rise against the room in 2 of 5 burns, saved across restarts): a 20 % leak on the dining radiator is flagged within two days on seeds 1 to 3, with no false flags over 3 seeds and the cold scenario. Leaks on the far bedrooms and the bathroom pass too little water to show. The 1 K threshold is simulator-tuned and the simulator has no heat conducted up the valve body: check on the real house. Recalibration offer missing |
 | Short-cycling: raise minimum off for 24 h | done | `core/health.py`, `core/decide.py`, `core/persist.py` | Effective minimum off and the adaptation in `describe()` (`boiler.min_off_s`, `boiler.short_cycle`) |
 | Overheating with the valve closed | partial | `core/disturbance.py` | Gates learning (`unexplained_heat`); no alert, no valve check |
 | Frost | done | `core/decide.py` | |
@@ -312,7 +312,7 @@ Designed in [ADR-0004](adr/0004-efficiency-by-room-use.md) and [ADR-0005](adr/00
 | PI fallback controller | missing | | Rooms use the TRV's own thermostat in governed mode; unsure whether a PI is still wanted |
 | Auto-tuning (from model learning) | done | `core/estimator.py` | |
 | Tolerance band, overshoot protection | done | `core/decide.py` | Hysteresis latch, TRV closes at setpoint |
-| Optimum start | done | `core/decide.py` `_preheat_due` | |
+| Optimum start | done | `core/decide.py` `_preheat_due`, `_track_warm_up` | A warm-up still unfinished when its warm period begins keeps the right to fire (`RoomState.late`). Not saved across a restart |
 | Presets (comfort, eco, away) | partial | `server/app.py` `/mode` | `auto`, `off`, `frost` only. Away is per person (household setup), not a mode |
 | Summer or outdoor cut-off | missing | | |
 | Central mode (house off, frost) | done | `core/decide.py` | |
@@ -325,7 +325,7 @@ Designed in [ADR-0004](adr/0004-efficiency-by-room-use.md) and [ADR-0005](adr/00
 | Heat-available signal to rooms | done | `core/decide.py` | Inferred from relay and store state |
 | Fail-soft ladder | partial | | See section 7 |
 | Command safety clamp | done | `drivers/z2m.py` | |
-| Battery and availability alerts | done | `drivers/live.py`, `drivers/devices.py`, `server/demo.py` | `driver.trv_offline` for TRVs, and `device.offline`, `device.low_battery`, `device.weak_signal` (LQI below `monitoring.weak_signal_lqi`, 40) and `device.stale` (no temperature for `house.sensor_max_silence_min`) for sensors and routers. Not raised while the broker or Zigbee2MQTT is down, which has its own alert |
+| Battery and availability alerts | done | `drivers/live.py`, `drivers/devices.py`, `server/demo.py` | `driver.trv_offline` for TRVs, and `device.offline`, `device.low_battery`, `device.weak_signal` (LQI below `monitoring.weak_signal_lqi`, 40) and `device.stale` (no temperature for `house.sensor_max_silence_min`) for sensors. Routers raise none: they aren't in the house file. Not raised while the broker or Zigbee2MQTT is down, which has its own alert |
 | Diagnostics download, events | missing | | HA integration |
 | Discovery of TRVs and sensors by HA area | partial | `config/discover.py` | `radiate discover` reads `area: NAME` from the Zigbee2MQTT device description, not from Home Assistant's area registry |
 | Options or reconfigure flow | missing | | |

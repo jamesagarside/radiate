@@ -321,11 +321,22 @@ class TrvWriter:
     sent: dict[str, _Sent] = field(default_factory=dict)
     failed: set[str] = field(default_factory=set)
     schedule_sent: dict[str, str] | None = None
+    heat_until: float | None = None  # the TRV's schedule disagreed in `auto`: stay in `heat`
 
-    def desired(self, action: ValveAction) -> dict[str, Any]:
+    def desired(self, action: ValveAction, scheduled: float | None = None) -> dict[str, Any]:
+        """The settings the TRV should hold. `scheduled`: the setpoint its own copy of
+        the schedule has now, or None when unknown.
+
+        A TRVZB in `auto` that is sent a setpoint leaves for `heat`, and one that enters
+        `auto` takes its schedule's setpoint. So `auto` holds only while the two agree
+        (ADR-0010).
+        """
         want: dict[str, Any] = dict(GOVERNED_STATIC)
         want["valve_closing_degree"] = int(action.closing)
-        want["system_mode"] = "auto" if self.schedule_mirror else "heat"
+        agrees = scheduled is None or _same(
+            "occupied_heating_setpoint", _setpoint(scheduled), _setpoint(action.setpoint)
+        )
+        want["system_mode"] = "auto" if self.schedule_mirror and agrees else "heat"
         want["temperature_sensor_select"] = (
             "remote_temperature" if self.remote_sensor else "local_temperature"
         )
@@ -340,11 +351,23 @@ class TrvWriter:
         now: float,
         schedule: dict[str, str] | None = None,
         exposes: frozenset[str] | None = None,
+        scheduled: float | None = None,
     ) -> list[Write]:
         """The writes for `action`. `exposes` is what the device's definition offers,
-        from `bridge/devices`, or None when unknown."""
-        want = self.desired(action)
+        from `bridge/devices`, or None when unknown. `scheduled` is the setpoint
+        `schedule` has now (`scheduled_setpoint`)."""
+        want = self.desired(action, scheduled)
+        if self.heat_until is not None:
+            if now < self.heat_until:
+                want["system_mode"] = "heat"
+            else:
+                self.heat_until = None
+        # In `auto` the TRV sets its own setpoint; writing one would end `auto`.
+        follows = want["system_mode"] == "auto" and scheduled is not None
         payload: dict[str, Any] = {}
+        if self.schedule_mirror and schedule is not None and schedule != self.schedule_sent:
+            payload.update(schedule)  # before `auto`, which applies it
+            self.schedule_sent = dict(schedule)
         bump: int | None = None
         # Not sent: settings the device rejected (for good if optional, else for
         # `reject_retry_s`), and governed settings its definition doesn't expose. Each is
@@ -363,19 +386,34 @@ class TrvWriter:
             if prev is None or not _same(key, prev.value, value):
                 if key == "valve_opening_degree" and action.pre_opening is not None and prev:
                     bump = max(0, min(100, int(action.pre_opening)))
-                payload[key] = value
+                if not (follows and key == "occupied_heating_setpoint"):
+                    payload[key] = value
                 self.sent[key] = _Sent(value, now)
                 self.failed.discard(key)
                 continue
-            if echo is None or key not in echo.values or key in self.failed:
+            if echo is None or key not in echo.values:
                 continue
             # Reconciler: the device reports something other than what was sent.
             if _same(key, echo.values[key], value):
                 prev.attempts = 1
+                self.failed.discard(key)  # it landed after all
                 continue
+            if key in self.failed:
+                if now - prev.at < self.reject_retry_s:
+                    continue
+                prev.attempts = 0  # the cause may have passed: try again
+            at = prev.at
+            if follows and key == "occupied_heating_setpoint" and "system_mode" in self.sent:
+                at = max(at, self.sent["system_mode"].at)  # the TRV had to enter `auto` first
             grace = SETPOINT_GRACE_S if key == "occupied_heating_setpoint" else RECONCILE_GRACE_S
-            if now - prev.at < grace:
+            if now - at < grace:
                 continue
+            if follows and key == "occupied_heating_setpoint":
+                # The TRV's schedule or clock says otherwise. Hold Radiate's setpoint in
+                # `heat` for a while rather than flip between the two.
+                self.heat_until = now + self.reject_retry_s
+                payload["system_mode"] = "heat"
+                self.sent["system_mode"] = _Sent("heat", now)
             if prev.attempts >= MAX_ATTEMPTS:
                 self.failed.add(key)
                 continue
@@ -399,10 +437,6 @@ class TrvWriter:
                 self.sent["external_temperature_input"] = _Sent(ext, now)
                 self.failed.discard("external_temperature_input")
 
-        if self.schedule_mirror and schedule is not None and schedule != self.schedule_sent:
-            payload.update(schedule)
-            self.schedule_sent = dict(schedule)
-
         writes: list[Write] = []
         if bump is not None and bump > want["valve_opening_degree"]:
             # Close bump: open a little wider first, then settle on the new opening.
@@ -425,6 +459,26 @@ class TrvWriter:
         self.sent.clear()
         self.failed.clear()
         self.schedule_sent = None
+        self.heat_until = None
+
+
+WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+
+
+def scheduled_setpoint(schedule: dict[str, str], weekday: int, minute: int) -> float | None:
+    """The setpoint a TRVZB's weekly schedule has at a local time (Monday is 0), from the
+    payload it was sent (`WeekSchedule.trvzb_payload`). None when it can't be read."""
+    current = None
+    for part in schedule.get(f"weekly_schedule_{WEEKDAYS[weekday % 7]}", "").split():
+        try:
+            at, setpoint = part.split("/")
+            hours, minutes = at.split(":")
+            start, value = int(hours) * 60 + int(minutes), float(setpoint)
+        except ValueError:
+            return None
+        if start <= minute:
+            current = value
+    return current
 
 
 def _setpoint(sp: float) -> float:
