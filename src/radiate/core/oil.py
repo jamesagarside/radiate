@@ -32,7 +32,7 @@ from datetime import date
 from typing import Any
 
 from .accounting import EFFICIENCY, FALLBACK_OK_S, KWH_PER_LITRE
-from .tank import DAY_S, MAX_LITRES, RATE_LIMIT_LPD, USE_DAYS, Tank, mean_over
+from .tank import DAY_S, MAX_LITRES, RATE_LIMIT_LPD, USE_DAYS, Tank, mean_over, saved_time
 from .types import TankConfig
 
 VERSION = 2
@@ -105,14 +105,15 @@ class Switches:
 
     @classmethod
     def restore(cls, saved: Any) -> Switches:
-        """Saved switches. One that can't be read counts as on."""
+        """Saved switches. One that can't be read counts as on. A time that can't be right
+        counts as long ago."""
         found = cls()
         for aid, changes in saved.items() if isinstance(saved, dict) else ():
             try:
-                read = [(float(t), bool(on)) for t, on in changes[-CHANGES_KEPT:]]
+                read = [(saved_time(t) or 0.0, bool(on)) for t, on in changes[-CHANGES_KEPT:]]
             except (TypeError, ValueError, LookupError, OverflowError):
                 continue
-            if read and all(math.isfinite(t) for t, _ in read):
+            if read:
                 found.changes[str(aid)] = read
         return found
 
@@ -157,9 +158,10 @@ class Costs:
     before: list[OilDay] = field(default_factory=list)  # the closed month before, as it ended
 
     def stale(self, now: float) -> bool:
-        """Home Assistant has stopped sending its price."""
+        """Home Assistant has stopped sending its price, or sent it by a clock that has been
+        put right since."""
         p = self.price
-        return p is not None and p.at is not None and now - p.at > PRICE_STALE_S
+        return p is not None and p.at is not None and abs(now - p.at) > PRICE_STALE_S
 
     def current_price(self, cfg: TankConfig, now: float) -> Price | None:
         """Home Assistant's price, or the configured one when there is none or it is stale.
@@ -354,10 +356,10 @@ def _load_days(saved: Any, ids: set[str] | None) -> list[OilDay]:
 
 def _load_price(saved: Any) -> Price | None:
     """Home Assistant's price, or None when the API would refuse it. It is sent again
-    within 15 minutes."""
+    within 15 minutes. With a time that can't be right it counts as an old one."""
     try:
         per_litre, currency, source, at, entity = saved
-        per_litre, at = _n(per_litre), _n(at)
+        per_litre, at = _n(per_litre), None if at is None else saved_time(at) or 0.0
     except (TypeError, ValueError, OverflowError):
         return None
     if per_litre is None or not PRICE_MIN <= per_litre <= PRICE_MAX or not _is_currency(currency):

@@ -277,7 +277,7 @@ BROKER = {
 
 
 def test_ordinary_values_do_not_garble_the_log():
-    """A value that is also a common word is hidden where it stands alone, and nowhere else."""
+    """A short value that is a word stays in prose. One with a digit is hidden on its own."""
     formatter = HidingFormatter(
         logging.Formatter("%(levelname)s %(name)s: %(message)s"), Hider.of(BROKER, SHORT)
     )
@@ -288,15 +288,19 @@ def test_ordinary_values_do_not_garble_the_log():
         return formatter.format(logging.LogRecord(*args))
 
     assert line("connected to mqtt:1883 as radiate") == (
-        "INFO radiate.server.runtime: connected to ${MQTT_HOST}:${MQTT_PORT} as ${MQTT_USER}"
+        "INFO radiate.server.runtime: connected to mqtt:${MQTT_PORT} as radiate"
     )
-    for text in ("Radiate's radiators, zigbee2mqtt and mqtt_host", "118830 readings"):
+    for text in (
+        "Radiate's radiators, zigbee2mqtt and mqtt_host",
+        "118830 readings",
+        "radiate.server started, and radiate uses mqtt",
+    ):
         assert line(text) == f"INFO radiate.server.runtime: {text}"
     try:
         raise OSError("cannot reach mqtt")
     except OSError as err:
         text = line("failed", err)
-    assert text.endswith("OSError: cannot reach ${MQTT_HOST}")
+    assert text.endswith("OSError: cannot reach mqtt")
     assert f'File "{__file__}"' in text
 
 
@@ -319,9 +323,43 @@ def test_a_long_value_is_hidden_inside_a_longer_word(text):
 
 
 def test_where_a_value_is_long_enough_to_hide_inside_a_word():
-    hider = Hider.of(["${SEVEN}", "${EIGHT}"], {"SEVEN": "abcdefg", "EIGHT": "stuvwxyz"})
-    assert hider.text("1abcdefg1 1stuvwxyz1") == "1abcdefg1 1${EIGHT}1"
-    assert hider.text("abcdefg stuvwxyz") == "${SEVEN} ${EIGHT}"
+    hider = Hider.of(["${SEVEN}", "${EIGHT}"], {"SEVEN": "abcde7g", "EIGHT": "stuvwxyz"})
+    assert hider.text("1abcde7g1 1stuvwxyz1") == "1abcde7g1 1${EIGHT}1"
+    assert hider.text("abcde7g stuvwxyz") == "${SEVEN} ${EIGHT}"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["'{0}'", '"{0}"', "user={0}", "user={0}&x=1", "mqtt://{0}@host", "mqtt://{0}:1883",
+     "mqtt://a:{0}@host", "//{0}/x"],
+)  # fmt: skip
+def test_a_short_word_is_hidden_where_text_shows_a_value(text):
+    hider = Hider.of(["${SHORT_WORD}"], {"SHORT_WORD": "hunter"})
+    assert hider.text(text.format("hunter")) == text.format("${SHORT_WORD}")
+    assert hider.text("the hunter's hunter. hunter.x, hunter: no") == (
+        "the hunter's hunter. hunter.x, hunter: no"
+    )
+
+
+@pytest.mark.parametrize("value", ["pa/ss wörd&1=2", "a b&c"])
+def test_a_value_is_hidden_in_its_percent_encoded_form(value):
+    from urllib.parse import quote, quote_plus
+
+    hider = Hider.of(["${CODED}"], {"CODED": value})
+    coded = {quote(value), quote(value, safe=""), quote(value, safe="&="), quote_plus(value)}
+    for said in {value, *coded, *(c.replace("%2F", "%2f") for c in coded)}:
+        assert hider.text(f"GET /x?key={said}&y=2") == "GET /x?key=${CODED}&y=2", said
+
+
+def test_overlapping_values_leave_nothing_of_either():
+    values = {"ONE": "abcdefgh", "TWO": "efghijkl", "THREE": "cdefghij"}
+    hider = Hider.of([f"${{{n}}}" for n in values], values)
+    assert hider.text("x abcdefghijkl y") == "x ${ONE}${THREE}${TWO} y"
+    assert hider.text("abcdefghij") == "${ONE}${THREE}"
+    both = Hider.of(["${INNER}", "${OUTER}"], {"INNER": "cdefghij", "OUTER": "abcdefghijkl"})
+    assert both.text("abcdefghijkl cdefghij") == "${OUTER} ${INNER}"
+    twice = Hider.of(["${SAME}"], {"SAME": "abababab"})
+    assert twice.text("ababababab.") == "${SAME}."
 
 
 def test_a_replacement_is_not_looked_through_again():
@@ -329,7 +367,7 @@ def test_a_replacement_is_not_looked_through_again():
     hider = Hider.of([f"${{{n}}}" for n in values], values)
     once = hider.text("A_NAME then B_NAME, ${C_NAME}")
     assert once == "${B_NAME} then ${A_NAME}, ${C_NAME}"
-    assert Hider.of(BROKER, SHORT).text("${MQTT_HOST} mqtt") == "${MQTT_HOST} ${MQTT_HOST}"
+    assert Hider.of(BROKER, SHORT).text("${MQTT_PORT} 1883") == "${MQTT_PORT} ${MQTT_PORT}"
 
 
 def test_a_problem_names_the_setting_and_the_variable():

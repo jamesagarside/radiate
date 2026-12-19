@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from functools import partial
 
 import pytest
 from test_tank_scenarios import COOKER, FIRST, NOZZLE, RANGE, STEP, T0, left, simulate, summary
 
-from radiate.core.tank import DAY_S, WEIGHTS_KEPT, Draw, Tank, TankDay
+from radiate.config.away import local_iso
+from radiate.core.tank import DAY_S, WEIGHTS_KEPT, Draw, Line, Tank, TankDay
 from radiate.core.types import TankConfig
 
 
@@ -277,6 +279,19 @@ def test_low_oil_after_a_rise_is_not_worded_as_a_fall():
     assert not any("fell faster" in c.alerts["oil.low"] for c in rises)
 
 
+def test_a_line_through_single_days_is_not_taken_for_use_with_everything_off(monkeypatch):
+    """The fit needs two days in one stretch, so this can't come from real levels."""
+    # A refill every other day, no level on the days between, and nothing on.
+    levels = {d: None if d % 2 else 900.0 for d in range(21)}
+    days = [TankDay(FIRST + d, v, 1.0, True, v is not None, drawn=0.0) for d, v in levels.items()]
+    tank = Tank(days=days)
+    tank.weights = [(0.0, 0.0)]
+    line = Line(50.0, 0.1, 0.0, 0.1, 100.0, 12, FIRST, FIRST + 19)
+    monkeypatch.setattr("radiate.core.tank._line", lambda *_, **__: line)
+    other = tank.other(COOKER, NOZZLE)
+    assert other is not None and other.up is False
+
+
 # --- saved state ---------------------------------------------------------------------------
 
 
@@ -322,3 +337,31 @@ def test_a_saved_figure_out_of_range_is_brought_into_it(key, value, field, most)
         ]
     assert numbers and all(0 <= v <= most for v in numbers)
     assert again.days == tank.days
+
+
+@pytest.mark.parametrize("at", [1e18, -1e18])
+@pytest.mark.parametrize("path", [("first_at",), ("level_at",), ("readings", -1, 0)])
+def test_a_saved_time_out_of_range_does_not_stop_the_tank(path, at):
+    """Nor a refill's. What can't be placed in time is left out, and the days are kept."""
+    kept = {}
+
+    def each(tank, s, now, view, history):
+        kept.update(saved=json.loads(json.dumps(tank.dump())), now=now, history=list(history))
+
+    simulate(30, start=2500, cfg=COOKER, added=(20.4, 900.0), each=each)
+    saved, now = kept["saved"], kept["now"]
+    assert saved["refills"]
+    saved["refills"][0][0] = at
+    *parents, last = path
+    at_fault = saved
+    for key in parents:
+        at_fault = at_fault[key]
+    at_fault[last] = at
+    tank = Tank.restore(saved)
+    assert len(tank.days) == 30 and tank.refills == []
+    tank.follow(1.0, NOZZLE, now + 60)
+    tank.report(1100.0, now + 60, now + 60, "sensor.oil", COOKER)
+    iso = partial(local_iso, timezone="Europe/London")
+    view = tank.view(now + 90, kept["history"], NOZZLE, iso, COOKER)
+    assert view["measured_use"]["litres_per_day"] == pytest.approx(7.6, abs=1.5)
+    assert view["measured_since"] >= "2026"

@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from datetime import date
+from functools import partial
 
 import pytest
 from test_tank_scenarios import COOKER, FIRST, NOZZLE, RANGE, STEP, T0, simulate, summary
 
+from radiate.config.away import local_iso
 from radiate.core.oil import Costs, Price, Switches, figures
 from radiate.core.tank import DAY_S, Tank, TankDay
 from radiate.core.types import TankConfig
@@ -461,3 +463,30 @@ def test_switches_of_appliances_that_have_gone_are_dropped():
     switches = Switches.restore({"range_cooker": [[1.0, False]], "old": [[1.0, False]]})
     switches.keep({"range_cooker"})
     assert switches.dump() == {"range_cooker": [[1.0, False]]}
+
+
+@pytest.mark.parametrize("at", [1e18, -1e18, 1e11, -1.0])
+def test_a_saved_time_out_of_range_does_not_stop_the_figures(at):
+    """The price counts as an old one, and the switch as made long ago."""
+    house = House()
+    sent = Price(0.9, "GBP", "home_assistant", T0, "sensor.oil_price")
+    saved = {**house.costs.dump(), "price": [0.9, "GBP", "home_assistant", at, sent.entity]}
+    costs = Costs.restore(saved)
+    switches = Switches.restore({"range_cooker": [[T0, True], [at, False]]})
+    tank = Tank(days=[TankDay(FIRST + i, 900 - 7.6 * i, 1.2, True) for i in range(12)])
+    tank.level, tank.level_at, tank.first_at = 800.0, T0, T0
+    now = T0 + 12 * DAY_S
+    view = tank.view(now, [], NOZZLE, str, PRICED)
+    today = summary(FIRST + 12, 0.0)
+    iso = partial(local_iso, timezone="Europe/London")
+    oil = figures(costs, tank, view, PRICED, switches, today, [], now, now + DAY_S / 2, NOZZLE, iso)
+    assert (oil["price"]["source"], oil["price"]["stale"]) == ("config", True)
+    assert oil["appliances"][0]["on"] is False
+    switches.set("range_cooker", True, now + DAY_S / 4)
+    assert switches.share("range_cooker", now, now + DAY_S / 2) == 0.5
+
+
+def test_a_price_from_a_clock_that_was_ahead_is_stale():
+    costs = Costs(price=Price(0.9, "GBP", "home_assistant", T0 + 40 * DAY_S))
+    assert costs.stale(T0)
+    assert not costs.stale(T0 + 39.5 * DAY_S)

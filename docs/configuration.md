@@ -142,12 +142,25 @@ In dry run, Radiate only decides valve settings for the rooms it actuates, which
 
 ## Secrets
 
-Any string of the form `${NAME}` in the house file is replaced with the environment variable `NAME`. If the variable isn't set, `check-config` reports it. Error messages and the server's log show the variable's name in place of its value. Settings changed in the web UI or through the API are used exactly as written, so `${NAME}` there is ordinary text: enter the value itself, or keep it in the house file. Keep passwords out of the file this way:
+Any string of the form `${NAME}` in the house file is replaced with the environment variable `NAME`. If the variable isn't set, `check-config` reports it. Error messages and the server's log show the variable's name in place of its value, with [limits for short values](#short-values-in-the-log). Settings changed in the web UI or through the API are used exactly as written, so `${NAME}` there is ordinary text: enter the value itself, or keep it in the house file. Keep passwords out of the file this way:
 
 ```yaml
 mqtt:
   password: ${RADIATE_MQTT_PASSWORD}
 ```
+
+### Short values in the log
+
+How a value is hidden in the log depends on its length, so that ordinary words and numbers stay readable:
+
+| Value | Hidden |
+|---|---|
+| 8 characters or more | Everywhere, in any letter case, even inside a longer word |
+| 4 to 7, with a digit or a symbol, such as `1883` | As a whole word |
+| 4 to 7, letters only, such as `radiate` | Only where the text shows it as a value: in quotes, after `=`, or in an address such as `mqtt://radiate@host`. **It stays in the rest of the text** |
+| 1 to 3 | Not hidden |
+
+Percent-encoded values, as in a URL, count as the value itself. An error about the setting that holds a value never repeats any of it, whatever the length. Use at least 8 characters for a password or a token.
 
 ## Change settings in the web UI
 
