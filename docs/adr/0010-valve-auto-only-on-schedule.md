@@ -65,6 +65,18 @@ In the simulator (5 days, 3 measured, seed 1, with seed 2 in brackets, 16 °C ni
 
 The rooms stay above the 7 °C frost threshold at these outdoor temperatures. Nothing guarantees that in colder weather.
 
+**Held at the frost threshold.** The default whole-house absence is colder still. When everyone has set an away until, `everyone_away` defaults to `frost`, and Radiate holds every valve in `heat` at 7 °C. If it then stops, nothing raises them again, and its own frost protection has stopped too. The table gives the coldest room when Radiate stops for good half a day into the hold. Each range covers the fixed, owner and household schedules and holds that start at different times of day (6 days, seed 1).
+
+| Outdoor mean (°C) | As built (°C) | Design 2 below (°C) |
+|---|---|---|
+| 4 | 5.1 to 5.3 | 5.9 to 9.5 |
+| −2 | 2.8 to 3.0 | 3.2 to 6.0 |
+| −6 | 1.2 to 1.4 | 1.6 to 3.7 |
+
+With Radiate running, the same hold bottoms out at 6.4 to 6.6 °C. Pipes in an outside wall or an unheated space can be colder than the room, so the colder rows are a risk to the house.
+
+Until design 2 exists, the mitigation is to find out that Radiate has stopped. Set up an alert for it before a winter absence, for example a Home Assistant automation that notifies you when Radiate's entities have been unavailable for 15 minutes. It can't tell you about a fault that takes Home Assistant down as well. Radiate doesn't set this up for you.
+
 **Held high.** A room that was calling stays at its target plus about 0.5 K. Two cases go higher: a valve Radiate has nudged because it stayed idle can be held at up to its target plus 3 K (`TRV_NUDGE_MAX_K`), and a heat sink at its reading plus 1 K. The watchdog's windows limit how long the boiler runs for them.
 
 **Elsewhere.**
@@ -78,7 +90,7 @@ The rooms stay above the 7 °C frost threshold at these outdoor temperatures. No
 Neither is built. The figures are for the 02:00 crash above, seed 1 (seed 2).
 
 1. **Rest on the valve's own schedule in quiet hours.** The boiler is off then, so the valve can stay in `auto`. The crash costs 359 (355) K·h and the coldest room is 12.7 °C. Comfort with Radiate running is no worse: 163 (159) K·h against 167 (165). The cost is that a valve can move at night, when its room falls below the night setpoint and when its schedule starts the fixed preheat, and a frost burn would heat those rooms too. It doesn't help rooms held low for an absence: their valves would open for the weeks with everyone at home.
-2. **Write Radiate's setpoint into today's schedule.** The valve stays in `auto`, and the setpoint Radiate holds replaces today's current entry until the schedule's next change. If Radiate stops, the next change brings the valve back. The 02:00 crash costs 383 (374) K·h, and the absence case 465 (472). It covers every off-schedule case. It needs a test on one valve first: whether a TRVZB in `auto` applies a rewritten day at once, whether six changes a day are enough, and what the extra schedule writes do to its battery and memory.
+2. **Write Radiate's setpoint into today's schedule.** The valve stays in `auto`, and the setpoint Radiate holds replaces today's current entry until the schedule's next change. If Radiate stops, the next change brings the valve back. The 02:00 crash costs 383 (374) K·h, and the absence case 465 (472). It covers every off-schedule case, but it isn't a full cure for a frost hold in a cold snap: rooms recover, and the coldest one can still get within 1 °C of the figure as built (the table above). It needs a test on one valve first: whether a TRVZB in `auto` applies a rewritten day at once, whether six changes a day are enough, and what the extra schedule writes do to its battery and memory.
 
 ## Revisit if
 
