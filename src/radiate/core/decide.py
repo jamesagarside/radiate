@@ -1086,6 +1086,7 @@ def decide(cfg: HouseConfig, snap: Snapshot, st: EngineState) -> Actions:
         heating_burner=snap.heating_burner,
         store_burner=snap.store_burner,
         relay_unread=snap.relay_unread,
+        no_heat=st.no_heat.active,
     )
     if st.ledger.today.unread_alert:
         alerts.append(Reason("metering.unread", UNREAD_MESSAGE))

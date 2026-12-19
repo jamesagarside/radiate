@@ -461,7 +461,7 @@ def _burner_cycling(cfg: HouseConfig, st: EngineState) -> list[Suggestion]:
     relay_h = sum(d["relay_hours"] for d in days)
     calls = sum(d["starts"] for d in days)
     starts = sum(d["burner"]["heating_starts"] for d in days)
-    relights = sum(max(0, d["burner"]["heating_starts"] - d["starts"]) for d in days)
+    relights = sum(_relights(d) for d in days)
     limit = cfg.boiler.max_starts_per_hour
     if relay_h < CYCLING_MIN_RELAY_H or relights <= limit * relay_h:
         return []
@@ -503,6 +503,13 @@ def _burner_cycling(cfg: HouseConfig, st: EngineState) -> list[Suggestion]:
             },
         )
     ]
+
+
+def _relights(day: dict) -> int:
+    """The day's relights, or the fewest there can have been in a day closed before they
+    were counted: its burner starts less its relay starts."""
+    counted = day["burner"].get("relights")
+    return max(0, day["burner"]["heating_starts"] - day["starts"]) if counted is None else counted
 
 
 def _metered(day: dict) -> bool:

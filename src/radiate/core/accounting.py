@@ -18,9 +18,10 @@ burns get no arrival spread: only a metered burner counts.
 
 A day is partial when Radiate did not see all of it: it started after midnight
 (a first install, or a restart without saved state), there was a long gap between
-ticks, Radiate was down, or the relay or its power could not be read. Its totals cover
-what was seen, and it gets no balance score: a first day starts with untrained models,
-so its arrival spread says little about the house.
+ticks, Radiate was down, or the relay or its power could not be read. So is a day with a
+lockout that metering did not show. Its totals cover what was seen, and it gets no
+balance score: a first day starts with untrained models, so its arrival spread says
+little about the house.
 """
 
 from __future__ import annotations
@@ -78,6 +79,7 @@ class DayTotals:
     store_firing_s: float = 0.0  # store burner firing, metered
     both_s: float = 0.0  # in burner_s and store_firing_s at once
     burner_starts: int = 0  # heating burner lighting, metered
+    relights: int = 0  # heating burner starts after the first in a call
     store_starts: int = 0
     # Times the burner lit (monotonic) for either circuit; one that serves both counts once.
     lit: list[float] = field(default_factory=list)
@@ -89,10 +91,13 @@ class DayTotals:
     # Time Radiate ran but could not read the relay or its power, and counted no burner
     # time for (a lost power reading with the heating relay on is `fallback_s` instead).
     relay_unread_s: float = 0.0
+    # Unmetered relay time not counted because the no-heat alert was up. The half hour or
+    # more before the alert was counted, so any of it makes the day's oil uncertain.
+    no_heat_s: float = 0.0
 
     @property
     def partial(self) -> bool:
-        return self.unseen_s + self.relay_unread_s > PARTIAL_AFTER_S
+        return self.no_heat_s > 0 or self.unseen_s + self.relay_unread_s > PARTIAL_AFTER_S
 
     @property
     def unread_alert(self) -> bool:
@@ -121,6 +126,7 @@ class Ledger:
     burner: bool | None = None  # heating burner firing last tick (None: not metered)
     store_burner: bool | None = None
     unread: bool = False  # last tick, there was a relay but it or its power was not read
+    no_heat: bool = False  # last tick, the no-heat alert was up
     live: bool = True  # last tick, Radiate ran the boiler (not a dry run)
     burn_start: float | None = None
     firing: bool = False  # guard FIRING last tick
@@ -130,6 +136,9 @@ class Ledger:
     started: bool = False  # `today.day` has been set from a real label
     resumed: bool = False  # restored from a save: the gap to the next tick was all unseen
     lit_recent: list[float] = field(default_factory=list)  # burner lit, the last hour
+    # The heating burner has lit in this relay call. A call under way when Radiate first
+    # started, with nothing saved, is taken to have lit already.
+    call_lit: bool = True
 
     def update(
         self,
@@ -147,13 +156,15 @@ class Ledger:
         heating_burner: bool | None = None,
         store_burner: bool | None = None,
         relay_unread: bool = False,
+        no_heat: bool = False,
     ) -> dict | None:
         """Advance one tick. Returns the summary of a day that just closed, if any.
 
         `relay_observed`: `relay_on` was read from the relay. `relay_unread`: there is a
         relay, but it or a power reading it has given before could not be read. `live`:
         Radiate runs the boiler (False in a dry run). `heating_burner`, `store_burner`:
-        the burner firing on each channel, from power metering, or None.
+        the burner firing on each channel, from power metering, or None. `no_heat`: the
+        no-heat alert is up, so unmetered relay time is not taken for burner time.
         """
         gap = 0.0 if self.last_t is None else max(0.0, now - self.last_t)
         # After a restore nothing is known of the time since the saved tick.
@@ -173,8 +184,11 @@ class Ledger:
                 d.firing_s += dt
                 d.burner_s += dt
         elif self.relay and self.live:
-            d.fallback_s += dt
-            d.burner_s += dt
+            if self.no_heat:
+                d.no_heat_s += dt
+            else:
+                d.fallback_s += dt
+                d.burner_s += dt
         if self.store_burner:
             d.store_firing_s += dt
             if d.burner_s > burned:
@@ -203,6 +217,7 @@ class Ledger:
                 t.below_min[rid] = t.below_min.get(rid, 0.0) + dt / 60
         relay = relay_on if relay_observed else None
         if self.relay is not None and relay is not None and relay != self.relay:
+            self.call_lit = False
             if relay:
                 t.starts.append(now)
                 self.burn_start = now
@@ -212,13 +227,16 @@ class Ledger:
                 self.burn_start = None
         if self.burner is False and heating_burner:
             t.burner_starts += 1
+            # A call's first lighting is Radiate's, any more are the boiler's own thermostat.
+            t.relights += self.call_lit
+        self.call_lit = self.call_lit or bool(heating_burner)
         if self.store_burner is False and store_burner:
             t.store_starts += 1
         if _any(self.burner, self.store_burner) is False and (heating_burner or store_burner):
             t.lit.append(now)
             self.lit_recent.append(now)
         self.lit_recent = [x for x in self.lit_recent if now - x < 3600]
-        self.relay, self.unread = relay, relay_unread
+        self.relay, self.unread, self.no_heat = relay, relay_unread, no_heat
         self.burner, self.store_burner, self.live = heating_burner, store_burner, live
         # A dry run's burns are Radiate's intentions, not the boiler's: no spread.
         self._track_arrival(now, firing and live, calling)
@@ -280,8 +298,6 @@ class Ledger:
 
         # A few unmetered minutes (a restart, a missing power reading) leave the day metered.
         mixed = t.fallback_s >= FALLBACK_OK_S
-        # Each heating call lights the burner once; any more are the boiler's own thermostat.
-        relights = max(0, t.burner_starts - len(t.starts))
         spreads = t.spreads_min
         return {
             "day": t.day,
@@ -290,6 +306,8 @@ class Ledger:
             # Seconds missed: the relay could not be read, and Radiate was not running.
             "relay_unread_s": round(t.relay_unread_s),
             "unseen_s": round(t.unseen_s),
+            # Unmetered relay seconds left out of the oil because the no-heat alert was up.
+            "no_heat_s": round(t.no_heat_s),
             # What heating `burner_hours`, `litres` and `kwh` are counted from, and the seconds of
             # unmetered relay time in them (under 10 minutes a day still reads `firing`).
             "basis": ("mixed" if mixed else "firing") if metered else "relay",
@@ -310,8 +328,8 @@ class Ledger:
                 # the heating's relights inside calls, and how many per hour of relay time.
                 "starts": len(t.lit) if metered else None,
                 "max_starts_in_hour": most_in_an_hour(t.lit) if metered else None,
-                "relights": relights if metered else None,
-                "relights_per_relay_hour": round(relights / (t.relay_s / 3600), 1)
+                "relights": t.relights if metered else None,
+                "relights_per_relay_hour": round(t.relights / (t.relay_s / 3600), 1)
                 if metered and t.relay_s >= MIN_RATE_RELAY_S
                 else None,
             },

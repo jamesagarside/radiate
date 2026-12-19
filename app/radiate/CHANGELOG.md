@@ -5,7 +5,7 @@
 ### Added
 
 - Radiate now reports the time it couldn't read the boiler relay (`relay_unread_s`). Above 10 minutes in a day it raises an alert, and with other missed time it marks the day as partial. Before, a day with the Shelly offline for 12 hours looked complete.
-- Burner starts: how often the burner itself lit, per day, in the busiest hour and in the last hour, and how many of those were relights inside one call for heat. A new suggestion says when the boiler's own thermostat keeps stopping and relighting the burner. How Radiate runs the boiler hasn't changed.
+- Burner starts: how often the burner itself lit, per day, in the busiest hour and in the last hour, and how many of those were relights inside one call for heat, counted call by call. A new suggestion says when the boiler's own thermostat keeps stopping and relighting the burner. How Radiate runs the boiler hasn't changed.
 - An alert when burner metering is marginal: the channel reads too close to the **Firing above** threshold, or has been on for 24 hours and has never read as firing. Metering that stops seeing the burner for 24 hours of relay time is no longer trusted, and the day falls back to relay time.
 - A warning when the nozzle rating doesn't fit the boiler's output, most often a nozzle size in US gal/h entered as litres per hour. The setting's help now has the conversion.
 - Raw data and OpenTelemetry series for the hot-water burner, hot-water power and oil level. The heating burner series is now filled from the Shelly too.
@@ -20,14 +20,17 @@
 ### Fixed
 
 - A restart no longer makes Radiate forget that burner metering works, which counted relay time as burner time until the next burn. Under 10 minutes of relay time in a day no longer marks the whole day `mixed`.
+- Relay time no longer counts as burner time while the no-heat alert is up, so a boiler lockout or an empty tank doesn't add hours of oil that was never burned. If metering doesn't show that the burner is off, the day is marked as partial, because the time before the alert still counts. `no_heat_s` says how long was left out.
 - A failed tick or a failed save no longer stops the control loop. Radiate logs it, tries again, and raises an alert after 3 failures in a row.
 - Radiate saves its state when it's stopped with SIGTERM, as Docker, Kubernetes and systemd do. It also saves about every minute, not every 5, so a crash loses about a minute of the day's figures.
 - The whole gap after a restart now counts as time Radiate didn't see. Before, up to 5 minutes of it went unreported.
+- The App tells Home Assistant about itself once its server is listening. Before, Home Assistant could look for the server too early on a first start and drop the discovered integration.
+- The App's options show their names and descriptions. A mistake in the translation file stopped them loading.
 - Stopping the server takes under a second with the web UI open. It took 10, which is when Docker kills a container.
 
 ### Changed
 
-- Saved state is now format 3. Radiate brings 1.2.0's state forward with everything it has learned. If you go back to 1.2.0, it can't read the new format, so it learns again from the recorded history.
+- Saved state is now format 4. Radiate brings 1.2.0's state forward with everything it has learned. If you go back to 1.2.0, it can't read the new format, so it learns again from the recorded history.
 - The tank level counts how long each reading stood, so it follows the tank sooner. A repeat of the same level counts as a reading, and the last level is kept, marked stale, when readings stop, while days left count down. You need the next radiate-ha release for repeats to arrive.
 - A refill has to hold for 3 hours before Radiate records it, and one that goes back within 3 days without any reading changing is removed as a sensor fault.
 - The daily levels 1.2 saved are too coarse to measure from, so for the first days after this update days left come from a rough rate with a wide range. New days replace it, usually within a week. The firing hours and refills 1.2 saved are kept.
@@ -37,8 +40,8 @@
 
 ### Added
 
-- Sign in from Home Assistant. Radiate's panel in the Home Assistant sidebar now signs you in as your Home Assistant user, with no second password ([ADR-0009](https://github.com/jamesagarside/radiate/blob/main/docs/adr/0009-home-assistant-sign-in-ticket.md)). The radiate-ha integration hands the panel a sign-in ticket that is signed, lasts 60 seconds and works once. Radiate exchanges it for a normal session. Home Assistant admins become Radiate admins and everyone else household, unless you say otherwise. The panel needs radiate-ha 1.2.0 or later.
-- New `auth.home_assistant` settings: `url` (your Home Assistant address, the only page allowed to frame Radiate), `admin_role` and `user_role` (`admin`, `household`, `viewer` or `none`), and `session_hours` (12 by default). It needs `auth.public_url` and `RADIATE_TOKEN`. Keep a local admin for when Home Assistant is down.
+- For a standalone server, sign in from Home Assistant. The App doesn't need this: its sidebar panel opens through Home Assistant's own sign-in, and it has no public address for a ticket to name. Radiate's panel in the Home Assistant sidebar now signs you in as your Home Assistant user, with no second password ([ADR-0009](https://github.com/jamesagarside/radiate/blob/main/docs/adr/0009-home-assistant-sign-in-ticket.md)). The radiate-ha integration hands the panel a sign-in ticket that is signed, lasts 60 seconds and works once. Radiate exchanges it for a normal session. Home Assistant admins become Radiate admins and everyone else household, unless you say otherwise. The panel needs radiate-ha 1.2.0 or later.
+- New `auth.home_assistant` settings, for a standalone server: `url` (your Home Assistant address, the only page allowed to frame Radiate), `admin_role` and `user_role` (`admin`, `household`, `viewer` or `none`), and `session_hours` (12 by default). It needs `auth.public_url` and `RADIATE_TOKEN`. Keep a local admin for when Home Assistant is down.
 - Sign-ins from Home Assistant and their refusals go in the security log, with the Home Assistant user ID as `user.id`. The telemetry schema is now 1.1, which only adds to 1.0.
 
 ## 1.1.0

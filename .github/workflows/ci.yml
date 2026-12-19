@@ -16,9 +16,30 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - run: uv venv --python 3.13 && uv pip install -e ".[dev]"
-      - run: uv run --no-sync ruff check src tests scripts
-      - run: uv run --no-sync ruff format --check src tests scripts
+      - run: uv run --no-sync ruff check src tests scripts app
+      - run: uv run --no-sync ruff format --check src tests scripts app
       - run: uv run --no-sync pytest -q
+
+  app:
+    # The Supervisor builds the Home Assistant App from app/radiate on the user's machine.
+    # Build it here with this commit in place of the release, and check that it starts.
+    name: Home Assistant App builds and starts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        env:
+          REF: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: docker build --build-arg "RADIATE_REF=$REF" -t radiate-app app/radiate
+      - name: Start in demo mode
+        run: |
+          docker run -d --name app -p 8099:8099 radiate-app
+          for _ in $(seq 60); do
+            if curl -fsS http://localhost:8099/api/v1/health; then exit 0; fi
+            sleep 1
+          done
+          docker logs app
+          exit 1
 
   web:
     # The web UI is built from web/ with Vite into src/radiate/web, which is committed so

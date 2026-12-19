@@ -511,6 +511,64 @@ def test_a_call_that_fires_throughout_has_no_relights():
     assert s["burner"]["relights"] == 0 and s["burner"]["relights_per_relay_hour"] == 0.0
 
 
+def calls(ledger, pattern, start=0, day=0):
+    """One relay call per item, 30 minutes each and 10 apart. Each item is the minutes into
+    the call that the burner is lit, such as `range(2, 10)`. Returns the next minute."""
+    m = start
+    for lit in pattern:
+        for i in range(40):
+            ledger.update(
+                m * MIN,
+                day,
+                relay_on=i < 30,
+                firing=i < 30,
+                calling=set(),
+                below={},
+                heating_burner=i in lit,
+            )
+            m += 1
+    return m
+
+
+TWO_RELIGHTS = {*range(2, 8), *range(12, 16), *range(20, 26)}
+
+
+def relights(ledger) -> int:
+    return ledger.summary(None)["burner"]["relights"]
+
+
+def test_calls_the_burner_never_lit_in_cancel_no_relights():
+    ledger = Ledger()
+    calls(ledger, [()] + [TWO_RELIGHTS] * 5 + [()] * 10)
+    s = ledger.summary(None)
+    assert s["burner"]["heating_starts"] == 15 and s["starts"] == 15
+    assert s["burner"]["relights"] == 10
+    assert s["burner"]["relights_per_relay_hour"] == 1.2  # in 8 relay hours
+
+
+def test_the_first_lighting_after_a_relay_start_is_the_calls_own():
+    ledger = Ledger()
+    # Lit in the same reading as the relay, and late in the call: once each, no relight.
+    calls(ledger, [(), range(0, 30), range(25, 30)])
+    assert relights(ledger) == 0
+
+
+def test_a_relight_after_midnight_belongs_to_the_new_day():
+    ledger = Ledger()
+    for m in range(60):
+        ledger.update(
+            m * MIN,
+            0 if m < 30 else 1,
+            relay_on=m > 0,
+            firing=True,
+            calling=set(),
+            below={},
+            heating_burner=m % 20 in range(5, 10),
+        )
+    assert ledger.history[-1]["burner"]["relights"] == 1  # lit at 5 and 25
+    assert relights(ledger) == 1  # at 45: the call's first lighting was yesterday
+
+
 def lost_power(relay_on, live=True, store=False):
     """Two hours with the power readings missing from minute 30 to 75."""
     ledger = Ledger()
@@ -563,3 +621,55 @@ def test_a_room_on_its_trv_fallback_is_left_out_of_comfort():
 
     assert set(below(0.0)) == {"kitchen", "bed"}
     assert set(below(6 * 3600.0)) == {"bed"}
+
+
+@pytest.mark.parametrize(("no_heat", "hours"), [(False, 2.0), (True, 0.0)])
+def test_relay_time_is_not_burner_time_while_there_is_no_heat(no_heat, hours):
+    """A lockout or an empty tank: after 24 hours of it the metering proof has lapsed. The
+    oil for such a day is uncertain, so it is partial."""
+    ledger = Ledger()
+    for m in range(121):
+        ledger.update(
+            m * MIN, 0, relay_on=True, firing=True, calling=set(), below={}, no_heat=no_heat
+        )
+    s = ledger.summary(1.0)
+    assert s["burner_hours"] == s["litres"] == hours and s["relay_hours"] == 2.0
+    assert s["partial"] is no_heat
+    assert s["no_heat_s"] == (7200 if no_heat else 0)  # left out, so a false alert shows
+    assert s["relay_unread_s"] == 0  # it was read: no alert says otherwise
+
+
+def test_a_metered_lockout_is_certain():
+    """While metering still shows the burner off, nothing is in doubt."""
+    ledger = Ledger()
+    for m in range(121):
+        ledger.update(
+            m * MIN,
+            0,
+            relay_on=True,
+            firing=True,
+            calling=set(),
+            below={},
+            heating_burner=False,
+            no_heat=True,
+        )
+    s = ledger.summary(1.0)
+    assert s["basis"] == "firing" and s["burner_hours"] == 0.0 and s["partial"] is False
+    assert s["no_heat_s"] == 0
+
+
+def test_the_day_after_a_lockout_is_whole_again():
+    ledger = Ledger()
+    for m in range(120):
+        ledger.update(
+            m * MIN,
+            0 if m < 60 else 1,
+            relay_on=m < 50,
+            firing=m < 50,
+            calling=set(),
+            below={},
+            no_heat=30 <= m < 50,
+        )
+    closed = ledger.history[-1]
+    assert closed["partial"] is True and closed["burner_hours"] == 0.5
+    assert ledger.summary(None)["partial"] is False
