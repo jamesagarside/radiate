@@ -160,7 +160,25 @@ def test_seized_valve_is_flagged_with_trvs_on_the_room_sensor(room):
     assert r.first_alert_s["valve.stuck"] < 2 * 86400
 
 
-@pytest.mark.parametrize("outdoor", [4.0, -3.0])
+@pytest.mark.parametrize("outdoor", [0.0, -3.0])
+def test_seized_valve_is_flagged_within_a_day_in_cold_weather(outdoor):
+    # A burn lasts most of a day in the cold. Judged once a burn, the lounge took 76 and
+    # 91 hours to flag, with over 700 minutes of "No heat" meanwhile.
+    r = run(
+        "radiate",
+        5,
+        2,
+        1,
+        outdoor_mean=outdoor,
+        seized_valves=frozenset({"lounge"}),
+        room_sensor_trvs=True,
+    )
+    assert r.first_alert_s["valve.stuck"] < 86400
+    assert r.stuck_min == {"lounge": 3 * 1440}
+    assert r.alert_minutes.get("boiler.no_heat", 0) < 60
+
+
+@pytest.mark.parametrize("outdoor", [4.0, 0.0, -3.0, -6.0])
 def test_no_healthy_valve_is_flagged_with_trvs_on_the_room_sensor(outdoor):
     r = run("radiate", 5, 2, 1, outdoor_mean=outdoor, room_sensor_trvs=True)
     assert "valve.stuck" not in r.first_alert_s

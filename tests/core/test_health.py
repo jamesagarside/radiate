@@ -426,6 +426,45 @@ def test_a_cold_room_is_no_miss_when_the_others_stay_cold_too():
     assert v.misses == 1
 
 
+def test_a_long_burn_counts_a_miss_for_every_90_minutes():
+    # In cold weather one burn can last most of a day.
+    v = ValveCheck()
+    room_burn(v, 0.0, minutes=4 * 60)
+    assert v.misses == 2 and not v.untrusted  # the last hour is not a full stretch
+    v = ValveCheck()
+    room_burn(v, 0.05, minutes=5 * 60)
+    assert v.untrusted
+
+
+def test_a_room_that_warmed_is_no_miss_later_in_the_same_burn():
+    # It has reached what the radiator can hold, and the burn goes on for other rooms.
+    v = ValveCheck()
+    for m in range(8 * 60):
+        room = min(17.0 + 2.0 * m / 60, 18.0)
+        v.observe_room(60.0, flowing=True, eligible=True, room=room, other_heat=False)
+        v.judge_room(True)
+    assert v.misses == 0 and not v.untrusted
+
+
+def test_one_long_burn_counts_as_one_warm_burn():
+    # A fire can warm the room for hours: that is one piece of evidence, not three.
+    v = ValveCheck(misses=3, untrusted=True)
+    room_burn(v, 1.0, minutes=8 * 60, other_heat=True)
+    assert v.untrusted and v.warm_burns == 1
+
+
+def test_only_a_cold_stretch_resets_the_warm_burns():
+    # A burn that says nothing either way leaves the count alone; a repaired kitchen
+    # would otherwise never clear.
+    v = ValveCheck(misses=3, untrusted=True)
+    room_burn(v, 2.0, other_heat=True)
+    room_burn(v, 0.2, minutes=100, other_heat=True)  # 0.3 K: neither warm nor cold
+    room_burn(v, 2.0, minutes=10, other_heat=True)  # too short
+    assert v.warm_burns == 1
+    room_burn(v, 0.0, other_heat=True)
+    assert v.warm_burns == 0 and v.untrusted
+
+
 def leak_burns(leaking: bool) -> Temps:
     """Dining and kitchen call for an hour each cycle (two open radiators, so no heat
     sink is needed); the bedroom is warm and its valve shut.

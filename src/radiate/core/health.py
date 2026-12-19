@@ -16,13 +16,15 @@
   row. The room is flagged untrusted (learning paused) until its radiator warms.
   A TRV on the room sensor (`temperature_sensor_select: remote_temperature`) reports
   the room's temperature as its own, so it never shows its radiator warming. There the
-  room itself is judged, once a burn: under 0.2 K of rise in its first 90 min of heat (or
-  by the end of a burn of at least 40 min) is a miss, if at least half of the other rooms
-  calling warmed. The flag clears when the room rises 0.6 K within an hour. A room with
-  a heat source of its own, or one warming by more than its model explains, can do that
-  without its radiator, so there it takes a rise at the start of 3 burns in a row to
-  clear the flag or forget a miss. Time with a fire, an open window or a shower is left
-  out.
+  room itself is judged, for each 90 min of heat in a burn (the first one also if the
+  burn ends after at least 40 min): under 0.2 K of rise is a miss, if at least half of the
+  other rooms calling warmed and the room has not warmed earlier in the burn. A burn can
+  last most of a day in cold weather, so one can hold all 3 misses. The flag clears when
+  the room rises 0.6 K within an hour. A room with a heat source of its own, or one
+  warming by more than its model explains, can do that without its radiator, so there it
+  takes 3 warm burns with no miss between to clear the flag or forget a miss. A burn that
+  shows neither leaves the count alone: resetting it would keep a repaired kitchen flagged.
+  Time with a fire, an open window or a shower is left out.
 - Leaking valve ("rise with valve closed"): while the boiler sends flow, the room is
   not calling, its TRV reports it is not heating and its radiator has been off for
   20 min, the TRV's reading rises at least 1 K relative to the room sensor, in 2 of
@@ -62,7 +64,7 @@ ROOM_WARMED_K = 0.6
 ROOM_WARMED_WITHIN_S = 3600.0
 ROOM_COLD_K = 0.2
 ROOM_JUDGE_S = 90 * 60
-ROOM_CLEAR_BURNS = 3  # warm burns in a row that clear a room with its own heat source
+ROOM_CLEAR_BURNS = 3  # warm burns, no miss between, that clear a room with its own heat source
 
 # Leaking valve. In simulation a healthy shut valve's TRV rises at most 0.3 K against
 # the room in a burn; a valve passing a tenth of its flow rises 1.1 to 1.2 K.
@@ -198,23 +200,26 @@ class ShortCycle:
 @dataclass(slots=True)
 class ValveCheck:
     """Per room: does its radiator warm when its valve should be open, and stay cool
-    when it should be shut? One verdict of each a burn."""
+    when it should be shut? One verdict of each a burn, or more from `judge_room`."""
 
-    misses: int = 0  # burns in a row with no warming
+    misses: int = 0  # burns (or 90 min stretches, `judge_room`) with no warming between
     untrusted: bool = False  # stuck: not warming when open
     eligible_s: float = 0.0  # this burn: flowing, calling, valve open, TRV heating
     low: float | None = None  # this burn: lowest TRV reading relative to the room
     rose: bool = False  # this burn: the radiator warmed
     judged: bool = False  # this burn's verdict is in
     # A TRV on the room sensor (`observe_room`): the room's readings over the last hour,
-    # as (eligible seconds, °C), and its rise in the first ROOM_JUDGE_S.
+    # as (eligible seconds, °C), and the stretch of up to ROOM_JUDGE_S being judged.
     recent: list[tuple[float, float]] = field(default_factory=list)
-    early_low: float | None = None
-    early_rise: float = 0.0
+    stretch_s: float = 0.0
+    stretch_low: float | None = None
+    stretch_rise: float = 0.0
     others_warmed: bool = False  # this burn: half of the other calling rooms warmed
     over: bool = False  # the burn has ended; its figures stay until the next one starts
     other_heat: bool = False  # this burn: something besides the radiator may warm the room
-    warm_burns: int = 0  # burns in a row that warmed the room from their start
+    # Burns that warmed the room from their start, with no miss between. Not saved across
+    # a restart, which can only delay a clear.
+    warm_burns: int = 0
     # Leak verdicts of the last judged burns, oldest first: True warmed, False stayed cool.
     leak_history: list[bool] = field(default_factory=list)
     leaking: bool = False
@@ -281,8 +286,12 @@ class ValveCheck:
 
     def _new_burn(self) -> None:
         self.eligible_s, self.low, self.rose, self.judged = 0.0, None, False, False
-        self.recent, self.early_low, self.early_rise = [], None, 0.0
+        self.recent = []
+        self._new_stretch()
         self.others_warmed = self.over = self.other_heat = False
+
+    def _new_stretch(self) -> None:
+        self.stretch_s, self.stretch_low, self.stretch_rise = 0.0, None, 0.0
 
     def observe_room(
         self, dt: float, *, flowing: bool, eligible: bool, room: float | None, other_heat: bool
@@ -298,7 +307,7 @@ class ValveCheck:
         if self.over:
             self._new_burn()
         if not eligible or room is None:
-            self.recent, self.early_low = [], None  # no rise across the gap
+            self.recent, self.stretch_low = [], None  # no rise across the gap
             return
         self.eligible_s += dt
         self.other_heat = self.other_heat or other_heat
@@ -309,9 +318,9 @@ class ValveCheck:
             self.rose = True
             if not self.other_heat:
                 self.misses, self.untrusted = 0, False
-        if at <= ROOM_JUDGE_S:
-            self.early_low = room if self.early_low is None else min(self.early_low, room)
-            self.early_rise = max(self.early_rise, room - self.early_low)
+        self.stretch_s += dt
+        self.stretch_low = room if self.stretch_low is None else min(self.stretch_low, room)
+        self.stretch_rise = max(self.stretch_rise, room - self.stretch_low)
 
     def judge_room(self, others_warmed: bool) -> bool:
         """`judge` for a TRV on the room sensor. True when newly untrusted.
@@ -321,19 +330,20 @@ class ValveCheck:
         """
         if not self.over:
             self.others_warmed = others_warmed
-        if self.judged or not (self.over or self.eligible_s >= ROOM_JUDGE_S):
+        # The first stretch may end with the burn; the later ones count only in full.
+        first = not self.judged
+        if not (self.stretch_s >= ROOM_JUDGE_S or (self.over and first)):
             return False
         self.judged = True
-        if self.early_rise >= ROOM_WARMED_K - 1e-6:
+        long_enough, rise = self.stretch_s >= STUCK_AFTER_S, self.stretch_rise
+        self._new_stretch()
+        if rise >= ROOM_WARMED_K - 1e-6:
+            if not first:
+                return False  # at most one warm verdict a burn: a fire can last for hours
             self.warm_burns += 1
             if self.warm_burns >= ROOM_CLEAR_BURNS or not (self.other_heat or self.untrusted):
                 self.misses, self.untrusted = 0, False
-        elif (
-            self.eligible_s >= STUCK_AFTER_S
-            and self.early_rise < ROOM_COLD_K - 1e-6
-            and not self.rose
-            and self.others_warmed
-        ):
+        elif long_enough and rise < ROOM_COLD_K - 1e-6 and not self.rose and self.others_warmed:
             self.warm_burns = 0
             return self._miss()
         return False
