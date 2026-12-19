@@ -13,8 +13,9 @@ burns get no arrival spread: only a metered burner counts.
 
 A day is partial when Radiate did not see all of it: it started after midnight
 (a first install, or a restart without saved state), there was a long gap between
-ticks, Radiate was down, or the relay or its power could not be read. Its totals cover what was seen, and it gets no balance score: a first day
-starts with untrained models, so its arrival spread says little about the house.
+ticks, Radiate was down, or the relay or its power could not be read. Its totals cover
+what was seen, and it gets no balance score: a first day starts with untrained models,
+so its arrival spread says little about the house.
 """
 
 from __future__ import annotations
@@ -137,9 +138,9 @@ class Ledger:
         """Advance one tick. Returns the summary of a day that just closed, if any.
 
         `relay_observed`: `relay_on` was read from the relay. `relay_unread`: there is a
-        relay, but it or a power reading it has given before could not be read. `live`: Radiate runs the
-        boiler (False in a dry run). `heating_burner`, `store_burner`: the burner firing
-        on each channel, from power metering, or None.
+        relay, but it or a power reading it has given before could not be read. `live`:
+        Radiate runs the boiler (False in a dry run). `heating_burner`, `store_burner`:
+        the burner firing on each channel, from power metering, or None.
         """
         gap = 0.0 if self.last_t is None else max(0.0, now - self.last_t)
         # After a restore nothing is known of the time since the saved tick.

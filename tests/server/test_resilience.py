@@ -175,6 +175,21 @@ async def test_stop_finishes_when_the_last_save_fails(tmp_path, monkeypatch, cap
     assert rt.health()["ok"] is True  # stopped on purpose
 
 
+async def test_stop_saves_though_a_background_task_had_died(tmp_path):
+    rt = runtime(tmp_path, save_every_s=1e9)
+
+    async def dies():
+        raise RuntimeError("index")
+
+    rt.start(60.0)
+    rt._index_task = asyncio.create_task(dies())
+    await asyncio.sleep(0.05)
+    await rt.step()
+    await rt.stop()
+    saved = rt.store.get("engine")[0]["accounting"]
+    assert saved["last_t"] == pytest.approx(0.0, abs=1.0)  # the last tick, not the first
+
+
 async def test_burner_meter_memory_is_saved_and_restored(tmp_path):
     class Metered(DemoDriver):
         memory = None

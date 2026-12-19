@@ -101,7 +101,8 @@ FAILURES_BEFORE_ALERT = 3
 STALLED_AFTER_S = 300.0
 LOOP_FAILED = Reason(
     "server.loop_failed",
-    "Radiate's control loop keeps failing, so it isn't controlling the heating. Check the server's log",
+    "Radiate's control loop keeps failing, so it might not be controlling the heating. "
+    "Check the server's log",
 )
 SAVE_FAILED = Reason(
     "server.save_failed",
@@ -1790,8 +1791,12 @@ class Runtime:
         for task in (self._task, self._index_task):
             if task:
                 task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
+                try:
                     await task
+                except asyncio.CancelledError:
+                    pass
+                except Exception:  # it had already failed: the state must still be saved
+                    LOG.exception("a background task had failed")
         self._loop_started_at = None  # stopped on purpose, not stalled
         try:
             self.save()
