@@ -14,6 +14,10 @@
 - Stuck valve: a room called for heat with its valve open and the TRV heating for
   40 min of flow, other radiators warmed, but its own TRV did not, in 3 burns in a
   row. The room is flagged untrusted (learning paused) until its radiator warms.
+  A TRV on the room sensor (`temperature_sensor_select: remote_temperature`) reports
+  the room's temperature as its own, so it never shows its radiator warming. There the
+  room's own rise while it calls decides: 0.6 K is warming and clears the flag, under
+  0.3 K after the 40 min is a miss, and in between says nothing either way.
 - Leaking valve ("rise with valve closed"): while the boiler sends flow, the room is
   not calling, its TRV reports it is not heating and its radiator has been off for
   20 min, the TRV's reading rises at least 1 K relative to the room sensor, in 2 of
@@ -45,6 +49,11 @@ HOUR = 3600.0
 
 STUCK_AFTER_S = 40 * 60  # flow with the valve open and calling, per burn
 STUCK_BURNS = 3
+# A TRV on the room sensor: the room's rise while it calls, in place of the TRV's. On the
+# reference install (39 burns, December 2026) calling rooms rose 0.6 K after 9 to 46 min
+# of heat, the slowest with the whole house calling; shut rooms mostly rose 0 to 0.4 K.
+ROOM_WARMED_K = 0.6
+ROOM_COLD_K = 0.3
 
 # Leaking valve. In simulation a healthy shut valve's TRV rises at most 0.3 K against
 # the room in a burn; a valve passing a tenth of its flow rises 1.1 to 1.2 K.
@@ -185,6 +194,8 @@ class ValveCheck:
     misses: int = 0  # burns in a row with no warming
     untrusted: bool = False  # stuck: not warming when open
     eligible_s: float = 0.0  # this burn: flowing, calling, valve open, TRV heating
+    room_low: float | None = None  # this burn: lowest room reading while eligible
+    room_rise: float | None = None  # this burn: largest rise from it; None: not judged on it
     low: float | None = None  # this burn: lowest TRV reading relative to the room
     rose: bool = False  # this burn: the radiator warmed
     judged: bool = False  # this burn's verdict is in
@@ -231,17 +242,43 @@ class ValveCheck:
             self.leaking = False
         return False
 
-    def observe(self, dt: float, *, flowing: bool, eligible: bool, offset: float | None) -> None:
+    def observe(
+        self,
+        dt: float,
+        *,
+        flowing: bool,
+        eligible: bool,
+        offset: float | None,
+        room: float | None = None,
+    ) -> None:
+        """Watch a radiator that should be warming.
+
+        `offset`: the TRV's reading minus the room sensor's. `room`: the room sensor's
+        reading, given in place of `offset` when the TRV is on the room sensor and so
+        reports the room as its own temperature. The room counts only while `eligible`,
+        so sun on a room that isn't calling doesn't clear the flag.
+        """
         if not flowing:
             self.eligible_s, self.low, self.rose, self.judged = 0.0, None, False, False
+            self.room_low = self.room_rise = None
             return
-        if offset is not None:
+        if room is not None:
+            if eligible:
+                self.room_low = room if self.room_low is None else min(self.room_low, room)
+                self.room_rise = max(self.room_rise or 0.0, room - self.room_low)
+                if self.room_rise >= ROOM_WARMED_K - 1e-6:
+                    self._warmed()
+        elif offset is not None:
             self.low = offset if self.low is None else min(self.low, offset)
-            if not self.rose and offset - self.low >= TRV_RISE_K:
-                self.rose = True
-                self.misses, self.untrusted, self.judged = 0, False, True
+            if offset - self.low >= TRV_RISE_K:
+                self._warmed()
         if eligible:
             self.eligible_s += dt
+
+    def _warmed(self) -> None:
+        if not self.rose:
+            self.rose = True
+            self.misses, self.untrusted, self.judged = 0, False, True
 
     def judge(self, house_heat: bool) -> bool:
         """Count a miss once this burn has been long enough. True when newly untrusted.
@@ -251,6 +288,8 @@ class ValveCheck:
         """
         if self.judged or self.rose or self.eligible_s < STUCK_AFTER_S or not house_heat:
             return False
+        if self.room_rise is not None and self.room_rise >= ROOM_COLD_K - 1e-6:
+            return False  # the room warmed a little: no verdict from its sensor alone
         self.judged = True
         self.misses += 1
         if self.misses >= STUCK_BURNS and not self.untrusted:

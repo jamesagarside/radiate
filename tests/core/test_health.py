@@ -323,6 +323,67 @@ def test_flag_clears_when_the_radiator_warms_again():
     assert stuck_alerts(acts) == set()
 
 
+# A TRV on the room sensor reports the room's temperature as its own, so its reading never
+# shows the radiator. On the reference install the flag could then never clear.
+
+
+def drive_on_room_sensors(bed_rise: Callable[[int], float], cycles: int, start: int = 0, st=None):
+    """Burns with every TRV on its room sensor. The bedroom warms by `bed_rise(cycle)`
+    in each burn, every other room by 1 K."""
+    st = st or EngineState.new(CFG)
+    relay, acts = False, None
+    for m in range(start * CYCLE, (start + cycles) * CYCLE):
+        c = m % CYCLE
+        part = min(1.0, max(0, c - 8) / 40)
+        temps = {rid: 17.0 + part for rid in ROOMS}
+        temps["bed"] = 17.0 + part * bed_rise(m // CYCLE)
+        if c >= 60:
+            temps = {rid: 21.0 for rid in ROOMS}
+        rooms = {
+            rid: RoomInput(
+                temperature=t,
+                trv_temperature=t,
+                trv_on_room_sensor=True,
+                setpoint=20.0,
+                trv_heating=t < 20.0,
+            )
+            for rid, t in temps.items()
+        }
+        acts = decide(CFG, Snapshot(m * 60.0, 12 * 60, 5.0, rooms, relay, False), st)
+        relay = acts.heating_relay
+    return st, acts
+
+
+def test_trv_on_the_room_sensor_is_flagged_and_cleared_by_the_rooms_own_rise():
+    st, acts = drive_on_room_sensors(lambda _c: 0.0, 2)
+    assert stuck_alerts(acts) == set() and st.rooms["bed"].valve.misses == 2
+    st, acts = drive_on_room_sensors(lambda _c: 0.0, 1, start=2, st=st)
+    assert stuck_alerts(acts) == {"bed"}  # the others, on the same kind of TRV, are not
+    # The valve is freed: the next burn warms the room, and the alert goes by itself.
+    st, acts = drive_on_room_sensors(lambda _c: 0.8, 1, start=3, st=st)
+    assert stuck_alerts(acts) == set()
+    assert not st.rooms["bed"].valve.untrusted and st.rooms["bed"].valve.misses == 0
+
+
+def test_a_small_room_rise_is_no_verdict_either_way():
+    st, _ = drive_on_room_sensors(lambda _c: 0.4, 4)
+    assert st.rooms["bed"].valve.misses == 0  # not a miss
+    st, _ = drive_on_room_sensors(lambda _c: 0.0, 3, start=4, st=st)
+    assert st.rooms["bed"].valve.untrusted
+    st, acts = drive_on_room_sensors(lambda _c: 0.4, 1, start=7, st=st)
+    assert stuck_alerts(acts) == {"bed"}  # and not proof that it works
+
+
+def test_sun_on_a_room_that_is_not_calling_does_not_clear_the_flag():
+    v = ValveCheck(misses=3, untrusted=True)
+    for m in range(60):
+        v.observe(60.0, flowing=True, eligible=False, offset=0.0, room=17.0 + m * 0.05)
+    assert v.untrusted
+    for m in range(60):
+        v.observe(60.0, flowing=True, eligible=True, offset=0.0, room=17.0 + m * 0.05)
+    assert not v.untrusted
+
+
 def leak_burns(leaking: bool) -> Temps:
     """Dining and kitchen call for an hour each cycle (two open radiators, so no heat
     sink is needed); the bedroom is warm and its valve shut.

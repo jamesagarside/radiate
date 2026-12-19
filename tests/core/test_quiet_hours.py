@@ -4,12 +4,14 @@ import dataclasses
 
 from radiate.core import (
     BoilerState,
+    DemandMode,
     EngineState,
     HouseConfig,
     Mode,
     RoomConfig,
     RoomInput,
     RoomRole,
+    RoomUse,
     Snapshot,
     decide,
 )
@@ -253,3 +255,72 @@ def test_valves_stay_put_through_the_night():
     writes = {(a.valves["bed"].opening, a.valves["bed"].setpoint) for _, a in out[1:]}
     assert len(writes) == 1
     assert all(a.valves["bed"].pre_opening is None for _, a in out[1:])
+
+
+# --- a warm-up held back until its warm period begins ------------------------------------
+
+WARM_FROM = 6 * 60
+
+
+def window(temp: float):
+    """18 °C in use from 06:00, the minute quiet hours end; 12 °C before."""
+
+    def rooms(minute: int) -> dict:
+        begun = WARM_FROM <= minute < 22 * 60
+        left = (WARM_FROM - minute) % 1440 * 60.0
+        nxt = {} if begun else {"next_setpoint": 18.0, "next_setpoint_in_s": left}
+        use = RoomUse.IN_USE if begun else RoomUse.SETBACK
+        return {
+            "bed": room(temp, setpoint=18.0 if begun else 12.0, use=use, **nxt),
+            "loo": RoomInput(trv_temperature=21.0, setpoint=18.0, use=use),
+        }
+
+    return rooms
+
+
+ECO = dataclasses.replace(
+    CFG,
+    quiet_hours=(22 * 60 + 30, WARM_FROM),
+    boiler=dataclasses.replace(CFG.boiler, demand_mode=DemandMode.ECO),
+)
+
+
+def quick_room() -> EngineState:
+    """Bedroom 1 warms at 6 °C an hour, so 1 K is too little to fire the boiler for."""
+    st = EngineState.new(ECO)
+    st.rooms["bed"].est.theta[0] = 6.0
+    return st
+
+
+def test_a_warm_up_quiet_hours_held_back_fires_when_its_period_begins():
+    # 1 K short is inside the solo threshold (1.5 K), so without the warm-up the room
+    # waited for others to join: on the reference install, through the whole window.
+    st, out = run(4 * 60, 3 * 60, window(17.0), ECO, st=quick_room())
+    by_minute = dict(out)
+    assert not any(a.heating_relay for m, a in out if m < WARM_FROM)
+    assert by_minute[WARM_FROM + 5].heating_relay
+    assert st.rooms["bed"].late and st.rooms["bed"].calling
+    # Once warm, the right to fire is used up: a small dip later is pooled again.
+    decide(ECO, snap(3 * 3600.0, 7 * 60, window(18.1)(7 * 60), ECO, relay=True), st)
+    st.rooms["bed"].est.theta[0] = 6.0  # three hours of burn with no warming lowered it
+    _, out = run(7 * 60 + 1, 60, window(17.4), ECO, st=st, t0=3 * 3600.0 + 60)
+    acts = out[-1][1]
+    assert st.rooms["bed"].warm_up_to is None and not st.rooms["bed"].late
+    assert any(r.code == "demand.pooled" for r in acts.reasons)
+
+
+def test_without_a_warm_up_due_the_room_is_pooled_as_before():
+    _, out = run(WARM_FROM, 60, window(17.0), ECO, st=quick_room())  # the period has already begun
+    assert not any(a.heating_relay for _, a in out)
+    assert any(r.code == "demand.pooled" for r in out[-1][1].reasons)
+
+
+def test_a_warm_up_is_dropped_when_the_setpoint_never_rises():
+    st, _ = run(5 * 60, 60, window(17.0), ECO, st=quick_room())
+    assert st.rooms["bed"].warm_up_to == 18.0
+    away = {
+        "bed": room(17.0, setpoint=12.0, use=RoomUse.SETBACK),
+        "loo": RoomInput(trv_temperature=21.0, setpoint=12.0),
+    }
+    decide(ECO, snap(3600.0, WARM_FROM, away, ECO), st)
+    assert st.rooms["bed"].warm_up_to is None

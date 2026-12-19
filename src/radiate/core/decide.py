@@ -160,6 +160,10 @@ class RoomState:
     topup_base: float | None = None  # temperature when the topup started
     target: float = 18.0  # effective target this tick (schedule, mode, optimum start)
     preheating: bool = False
+    # Optimum start had a warm-up due to this setpoint and the room has not reached it.
+    # `late`: its warm period has begun, and the room finishes the warm-up (spec 6).
+    warm_up_to: float | None = None
+    late: bool = False
     deadline_s: float | None = None
     closed_since: float | None = None  # radiator receiving no heat since
     slope: float | None = None
@@ -545,32 +549,27 @@ def decide(cfg: HouseConfig, snap: Snapshot, st: EngineState) -> Actions:
         fallback = _on_trv_fallback(rc, rs)
         if fallback:
             target = min(target, bcfg.damp_floor_c)
-        rs.preheating = False
+        rs.preheating = rs.late = False
         rs.deadline_s = None
         quiet = snap.mode is Mode.AUTO and _quiet(snap, inp)
         rs.quiet = _quiet(snap, inp)  # in any mode: no heat sink, valve held
-        if quiet and temp is not None and not rs.dist.fire and not fallback:
-            # Quiet hours (spec 5.10): would this room be heating now without them?
-            # Optimum start waits for their end, so it never starts during them.
-            gap = inp.setpoint - temp
-            if (
-                gap > _hysteresis_k(cfg, rc)
-                or (rs.calling and gap > 0)
-                or _preheat_due(cfg, rs, inp, temp, out, eco)
-            ):
-                quiet_held.add(rc.id)
-        if (
-            snap.mode is Mode.AUTO
-            and not quiet
-            and temp is not None
-            and not rs.dist.fire
-            and not fallback
-        ):
-            start = _preheat_due(cfg, rs, inp, temp, out, eco)
-            if start:
+        if snap.mode is Mode.AUTO and temp is not None and not rs.dist.fire and not fallback:
+            due = _preheat_due(cfg, rs, inp, temp, out, eco)
+            _track_warm_up(rs, inp, temp, due, _hysteresis_k(cfg, rc))
+            if quiet:
+                # Quiet hours (spec 5.10): would this room be heating now without them?
+                # Optimum start waits for their end, so it never starts during them.
+                gap = inp.setpoint - temp
+                if gap > _hysteresis_k(cfg, rc) or (rs.calling and gap > 0) or due:
+                    quiet_held.add(rc.id)
+            elif due:
                 target = inp.next_setpoint
                 rs.preheating = True
                 rs.deadline_s = inp.next_setpoint_in_s
+            else:
+                rs.late = rs.warm_up_to is not None
+        else:
+            rs.warm_up_to = None
         rs.target = target
 
         if rs.last_setpoint is None or abs(target - rs.last_setpoint) > 0.05:
@@ -647,6 +646,10 @@ def decide(cfg: HouseConfig, snap: Snapshot, st: EngineState) -> Actions:
             and opening >= cfg.opening_floor
             and not rs.dist.fire,
             offset=trv_now.get(rc.id),
+            # A TRV on the room sensor repeats the room: judge the room's own rise.
+            room=inp.temperature
+            if inp.trv_on_room_sensor and _room_sensor_fresh(rc, inp)
+            else None,
         )
         # Leaking valve (spec 7, "rise with valve closed"): the radiator warms while the
         # valve should be shut. Needs a fresh room sensor to tell the radiator from the
@@ -758,7 +761,9 @@ def decide(cfg: HouseConfig, snap: Snapshot, st: EngineState) -> Actions:
 
         # Demand latch.
         hyst = _hysteresis_k(cfg, rc)
-        if temp is not None and not rs.dist.fire:
+        # Comfort counts only on a reading of the room: on the TRV fallback the TRV reads
+        # its radiator, or repeats the last value it was sent (spec 7).
+        if temp is not None and not rs.dist.fire and not fallback:
             below[rc.id] = temp < _target(cfg, snap, inp) - bcfg.comfort_limit_k
         # Fail warm (spec 7): a room whose TRV is offline still counts on a fresh room
         # sensor, unless heat has not warmed it (its valve may be stuck shut).
@@ -881,7 +886,9 @@ def decide(cfg: HouseConfig, snap: Snapshot, st: EngineState) -> Actions:
     max_gap = max(
         (st.rooms[rc.id].target - st.rooms[rc.id].temperature for rc in calling), default=0.0
     )
-    preheat = any(st.rooms[rc.id].preheating for rc in calling)
+    # A room still short when its warm period begins keeps the right to fire that optimum
+    # start gave it; otherwise eco would leave it waiting, up to the whole period.
+    preheat = any(st.rooms[rc.id].preheating or st.rooms[rc.id].late for rc in calling)
     predicted_burn_s = alloc.t_star_h * 3600 if calling else 0.0
     _update_solo(cfg, st, eco, reasons)
     st.pooled_demand_s = _pooled_demand_s(st, calling, eco)
@@ -1233,6 +1240,27 @@ def _preheat_due(
         return False
     need_s = warm_up_s(cfg, rs, temp, nxt, out)
     return need_s is None or need_s >= in_s
+
+
+def _track_warm_up(
+    rs: RoomState, inp: RoomInput, temp: float, due: bool, hysteresis_k: float
+) -> None:
+    """Remember a warm-up optimum start has due, until the room gets there (spec 6).
+
+    Optimum start only looks ahead, so a warm-up that quiet hours held back, or that ran
+    out of time, used to be forgotten the minute its warm period began. It is remembered
+    through quiet hours, and dropped when the room is warm enough, when it is no longer
+    due before the period, or when the setpoint falls again.
+    """
+    if due:
+        rs.warm_up_to = inp.next_setpoint
+        return
+    if rs.warm_up_to is None:
+        return
+    gap = inp.setpoint - temp
+    begun = inp.setpoint >= rs.warm_up_to - 0.05
+    if not begun or gap <= 0 or (gap <= hysteresis_k and not rs.calling):
+        rs.warm_up_to = None
 
 
 def preheat_supply(cfg: HouseConfig, open_rooms: float | None = None) -> float:
@@ -1639,6 +1667,7 @@ def _savings_samples(cfg: HouseConfig, snap: Snapshot, st: EngineState) -> dict[
         inp = snap.rooms.get(rc.id, RoomInput())
         out[rc.id] = RoomSample(
             temperature_c=rs.temperature,
+            comfort=not _on_trv_fallback(rc, rs),
             setpoint_c=inp.setpoint,
             use=inp.use,
             baseline_c=inp.baseline_c,
