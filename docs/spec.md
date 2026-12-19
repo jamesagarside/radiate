@@ -378,6 +378,7 @@ Alerts, each in `alert_details`:
 
 | Code | When |
 |---|---|
+| `oil.fault` | Radiate can't work out the oil figures, take a reading or record a day. The message gives the last known level and its date. Clears when all three work again |
 | `oil.low` | `days_left_low` is under 21, or `days_left` when there is no low figure or a one-off step is pending. Clears at 24. With `days_left_high` alone, when that is under 21; otherwise the alert stays as it was |
 | `oil.sudden_drop` | For 3 days after a sudden drop, or until a refill |
 | `oil.level_stale` | No level for more than 24 hours, or a stuck sender |
@@ -385,7 +386,9 @@ Alerts, each in `alert_details`:
 | `oil.use_up` | `trend` is `up`, unless the boiler's metered use explains it or other use is known not to have risen. It covers a house without burner metering or with too few days to compare |
 | `oil.accounting_mismatch` | `mismatch` is `faster` and `tank.other_consumer` is not set, or it is `slower`, or the burn rate's status is `mismatch` |
 
-The tank is untrusted. Nothing in the core's decisions reads it, and a fault in working it out doesn't stop the tick: it is logged once, `oil_tank` shows no level, use or days left, and there are no oil alerts until it clears. Litres in the accounting always come from `boiler.nozzle_lph`. The learned rate is reported next to it with their `ratio`, for the owner to act on. Only the tank's own figures use the learned rate, and only when there is no nozzle rating. Radiate only takes live readings, so there is no tank history before the first reading (`measured_since`). Daily levels saved by 1.2 were a median of the last readings, up to a sensor step out, so Radiate keeps those days' firing hours, takes a first rate from the levels, and measures use from new days.
+The tank is untrusted. Nothing in the core's decisions reads it, and a fault in working it out doesn't stop the tick. Litres in the accounting always come from `boiler.nozzle_lph`. The learned rate is reported next to it with their `ratio`, for the owner to act on. Only the tank's own figures use the learned rate, and only when there is no nozzle rating. Radiate only takes live readings, so there is no tank history before the first reading (`measured_since`). Daily levels saved by 1.2 were a median of the last readings, up to a sensor step out, so Radiate keeps those days' firing hours, takes a first rate from the levels, and measures use from new days.
+
+**When the figures can't be worked out** (`oil_tank.fault`), Radiate raises `oil.fault` and logs the error once for each fault. `oil_tank` keeps the figures from the last tick that worked, with `stale: true`, and days left count down from then. The oil alerts that were up stay up, and `oil.low` is still raised if the oil runs low meanwhile. Every tick tries again. Those figures, the alerts and the tank's state are saved, so they survive a restart, and they stand in for a saved tank that can't be read. If only the last day couldn't be recorded, the level and the other figures stay live, and the alert stays until a day is recorded.
 
 ### 5.7 Fail-safe relay watchdog (Shelly script)
 

@@ -13,6 +13,7 @@
 - Oil used per day, measured from the fall in tank level, with a low and a high figure. Days of oil left now come from it and have a low and a high figure too. Until the tank has fallen far enough to measure, they still come from the boiler's metered use. If you've named another appliance on the tank, you only get the high figure until then.
 - The boiler's share of the oil, and what something else used. If another appliance such as a range cooker shares the tank, name it in **Settings** > **Oil tank**.
 - Oil alerts: oil running low (under 21 days), a sudden drop in the tank, no tank reading for a day or one that has stopped changing, and a tank that falls faster than the boiler burns, which is another appliance or a leak. Another alerts you when oil use rises above its usual level, so a leak is reported even when you've named the other appliance.
+- An alert when Radiate can't work out the oil figures. The last known level, the days left and any oil alerts stay in place until it can.
 - Tank settings: capacity, a reserve to leave out of days left, the sensor's step, and the other appliance's name.
 - Daily totals for heating plus hot water: burner hours, litres and kWh. The telemetry schema is now 1.2, and its oil consumed metrics use the totals.
 

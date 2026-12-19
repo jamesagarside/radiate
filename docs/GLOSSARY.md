@@ -766,6 +766,10 @@ Code: `litres_total`, `burner_hours_total` and `kwh_total` in the daily summary,
 The oil left in the tank: the time-weighted mean of a tank-level sensor's readings in the last 24 hours, leaving out wild ones. Never one reading. Kept, and marked stale, when readings stop or stop changing, while days of oil left count down. Untrusted: nothing decides from it.
 Code: `Tank.level` (`radiate.core.tank`), `oil_tank.level_litres` and `oil_tank.stale` in `state`, API `POST /api/v1/oil-tank`, alert `oil.level_stale`.
 
+**Oil fault**:
+Radiate can't work out the oil figures. The last level, days of oil left and oil alerts stay, marked stale, until it can.
+Code: `LastGood` (`radiate.core.tank_last`), `oil_tank.fault` in `state`, alert `oil.fault`.
+
 **Sensor step**:
 The smallest change a tank-level sensor can show, about 22 L (1 cm) for the reference sender.
 Code: `Tank.resolution`, config `tank.resolution_l`, `oil_tank.measured_use.resolution_litres`.
