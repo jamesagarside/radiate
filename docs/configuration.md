@@ -142,7 +142,7 @@ In dry run, Radiate only decides valve settings for the rooms it actuates, which
 
 ## Secrets
 
-Any string of the form `${NAME}` is replaced with the environment variable `NAME`. If the variable isn't set, `check-config` reports it. Keep passwords out of the file this way:
+Any string of the form `${NAME}` in the house file is replaced with the environment variable `NAME`. If the variable isn't set, `check-config` reports it. Error messages and the server's log show the variable's name in place of its value. Settings changed in the web UI or through the API are used exactly as written, so `${NAME}` there is ordinary text: enter the value itself, or keep it in the house file. Keep passwords out of the file this way:
 
 ```yaml
 mqtt:

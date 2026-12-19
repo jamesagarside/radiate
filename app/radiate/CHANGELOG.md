@@ -34,6 +34,7 @@
 ### Changed
 
 - Saved state is now format 4. Radiate brings 1.2.0's state forward with everything it has learned. If you go back to 1.2.0, it can't read the new format, so it learns again from the recorded history.
+- Hardening: settings changed in the web UI or through the API are used exactly as written. `${NAME}` is replaced from the environment only in the house file, and error messages and logs show the variable's name, not its value. If you typed `${NAME}` into a setting in the web UI, enter the value itself or go back to the house file's. Radiate's log names any setting this affects when it starts.
 - The tank level counts how long each reading stood, so it follows the tank sooner. A repeat of the same level counts as a reading, and the last level is kept, marked stale, when readings stop, while days left count down. You need the next radiate-ha release for repeats to arrive.
 - A refill has to hold for 3 hours before Radiate records it, and one that goes back within 3 days without any reading changing is removed as a sensor fault.
 - The daily levels 1.2 saved are too coarse to measure from, so for the first days after this update days left come from a rough rate with a wide range. New days replace it, usually within a week. The firing hours and refills 1.2 saved are kept.

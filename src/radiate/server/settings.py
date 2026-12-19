@@ -13,7 +13,8 @@ A change that can make Radiate write to the boiler or valves (`hardware=True`, s
 dry run, the relay's host or a room's actuate) is refused with 409 unless the request
 says `"confirm": true`, so the web UI asks first.
 
-Secrets are write-only: the view says whether one is set, never its value.
+Values are taken as written: `${NAME}` is filled in from the environment only in the
+house file. Secrets are write-only: the view says whether one is set, never its value.
 
 Transport-free, like `bridge`: the browser demo keeps its saved settings in memory.
 """
@@ -21,15 +22,16 @@ Transport-free, like `bridge`: the browser demo keeps its saved settings in memo
 from __future__ import annotations
 
 import dataclasses
+import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from radiate.config.environment import Hider
 from radiate.config.household import household_section
 from radiate.config.settings import (
     SECTIONS,
     Section,
-    env_names,
     field_view,
     flatten,
     lookup,
@@ -315,11 +317,12 @@ class SettingsEditor:
             site, merged = parse_with_settings(self.file_raw, flat, self.env)
             self._check_household(rt, site)
         except ConfigError as err:
+            hider = Hider.of(self.file_raw, os.environ if self.env is None else self.env)
             raise SettingsError(
                 400,
                 {
                     "message": "Not saved: the house would not load with these settings.",
-                    "errors": [_problem(p, self._merged(flat)) for p in err.problems],
+                    "errors": [_problem(hider.text(p), self._merged(flat)) for p in err.problems],
                 },
             ) from None
         try:
@@ -393,9 +396,6 @@ class SettingsEditor:
             not isinstance(value, list) or not all(isinstance(v, dict) for v in value)
         ):
             return "must be a list of objects"
-        if s.kind == "items" and any(env_names(v) for item in value for v in item.values()):
-            # It would show a secret as the appliance's name.
-            return "only the house file can take a value from the environment"
         if s.kind == "use" and not isinstance(value, (str, dict)):
             return "must be in_use, occasional or unused, or weekdays and weekend"
         return None

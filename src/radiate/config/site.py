@@ -5,8 +5,8 @@ carries the core `HouseConfig` plus everything the drivers need (Zigbee2MQTT
 friendly names, the Shelly, schedules). Every problem is collected and reported
 together, with a path such as `rooms[2].trv`.
 
-Strings of the form `${NAME}` are replaced from the environment, so secrets can stay
-out of the file.
+Strings of the form `${NAME}` in the file are replaced from the environment, so secrets
+can stay out of it (`radiate.config.environment`).
 
 The household can also come from the web UI's setup, saved in the data directory
 (`radiate.config.saved`). `load_site` applies it: a saved household replaces the house
@@ -42,6 +42,7 @@ from radiate.core.types import (
 )
 
 from .auth import AuthConfig, parse_auth
+from .environment import AsWritten, Hider, fill_in, names
 from .export import ExportConfig, parse_export
 from .household import (
     ADJUST_GROUPS,
@@ -99,7 +100,6 @@ TANK_KEYS = {
 # A Home Assistant `person` entity ID: `person.` and an object ID of lower case letters,
 # digits and `_` that doesn't start or end with `_`, as Home Assistant requires.
 HA_PERSON = re.compile(r"^person\.(?!_)[a-z0-9_]{1,100}(?<!_)$")
-_ENV = re.compile(r"\$\{([A-Z0-9_]+)\}")
 _WINDOW = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-4]):([0-5]\d)$")
 _CLOCK = re.compile(r"^([01]\d|2[0-4]):([0-5]\d)$")
 # Quiet hours: HH:MM-HH:MM, which may cross midnight; the end may be 24:00.
@@ -331,24 +331,6 @@ class _Ctx:
         for key in data:
             if key not in allowed:
                 self.err(f"{path}{key}", "unknown key")
-
-
-def _substitute_env(value: Any, env: dict[str, str], ctx: _Ctx, path: str = "") -> Any:
-    if isinstance(value, dict):
-        return {k: _substitute_env(v, env, ctx, f"{path}{k}.") for k, v in value.items()}
-    if isinstance(value, list):
-        return [_substitute_env(v, env, ctx, f"{path}[{i}].") for i, v in enumerate(value)]
-    if isinstance(value, str):
-
-        def repl(m: re.Match) -> str:
-            name = m.group(1)
-            if name not in env:
-                ctx.err(path.rstrip("."), f"environment variable {name} is not set")
-                return ""
-            return env[name]
-
-        return _ENV.sub(repl, value)
-    return value
 
 
 def _store_windows(raw: Any, ctx: _Ctx, path: str) -> tuple[tuple[int, int], ...] | None:
@@ -1359,7 +1341,9 @@ def parse_site(data: Any, env: dict[str, str] | None = None) -> SiteConfig:
     ctx = _Ctx()
     if not isinstance(data, dict):
         raise ConfigError(["top level: expected a mapping"])
-    data = _substitute_env(data, dict(os.environ) if env is None else env, ctx)
+    env = dict(os.environ) if env is None else env
+    hider = Hider.of(data, env)
+    data = fill_in(data, env, ctx.err)
     ctx.unknown(
         data,
         {
@@ -1470,7 +1454,7 @@ def parse_site(data: Any, env: dict[str, str] | None = None) -> SiteConfig:
     ctx.problems.extend(export_problems)
 
     if ctx.problems:
-        raise ConfigError(ctx.problems)
+        raise ConfigError([hider.problem(p) for p in ctx.problems])
     nozzle = nozzle_warning(cfg.boiler.nozzle_lph, cfg.boiler.output_kw)
     site = SiteConfig(
         house=cfg,
@@ -1667,14 +1651,16 @@ def parse_with_settings(
     data: Any, flat: dict[str, Any], env: dict[str, str] | None = None
 ) -> tuple[SiteConfig, dict]:
     """The site from the house file `data` with saved settings `flat` laid over it
-    (`radiate.config.settings`), and the merged house file. Raises ConfigError listing
-    every problem, settings with nowhere to go included."""
+    (`radiate.config.settings`), and the merged house file. The settings are taken as
+    written: `${NAME}` is filled in only where the house file has it. Raises ConfigError
+    listing every problem, settings with nowhere to go included."""
     from .settings import merge_settings
 
     merged, problems = merge_settings(data, flat)
     if problems:
         raise ConfigError(problems)
-    site = parse_site(merged, env)
+    written = {p: None if v is None else AsWritten(v) for p, v in flat.items()}
+    site = parse_site(merge_settings(data, written)[0], env)
     return replace(site, saved_settings=tuple(flat)), merged
 
 
@@ -1704,7 +1690,13 @@ def apply_saved_settings(
             f"used, so the house file's apply: {'; '.join(err.problems)}"
         )
         return replace(site, settings_problems=tuple(err.problems), notes=(*site.notes, note))
-    return replace(saved, data_dir=site.data_dir)
+    notes = [
+        f"{p}: saved from the web UI with ${{NAME}} in it, which is used as written. Enter "
+        "the value itself, or go back to the house file's."
+        for p, v in flat.items()
+        if names(v)
+    ]
+    return replace(saved, data_dir=site.data_dir, notes=(*saved.notes, *notes))
 
 
 def load_site(

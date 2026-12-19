@@ -33,6 +33,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from radiate.config.environment import names
 from radiate.core.estimator import MEMORY_DAYS_MAX, MEMORY_DAYS_MIN
 from radiate.core.outdoor import DEFAULT_STALE_AFTER_S
 from radiate.core.types import (
@@ -47,7 +48,6 @@ from radiate.core.types import (
 # Kinds of value, and how the web UI edits each one.
 KINDS = ("number", "integer", "bool", "text", "choice", "list", "use", "secret", "items")
 SOURCES = ("app", "house_file", "default")
-_ENV = re.compile(r"\$\{([A-Z0-9_]+)\}")
 _ROOM = re.compile(r"^rooms\[(\d+)\]")
 
 
@@ -1576,11 +1576,6 @@ def choices_of(s: Setting, raw: Any) -> list[str]:
 # --- the view ------------------------------------------------------------------------
 
 
-def env_names(value: Any) -> list[str]:
-    """The environment variables a house-file value takes, such as `${MQTT_PASSWORD}`."""
-    return _ENV.findall(value) if isinstance(value, str) else []
-
-
 def field_view(
     sec: Section,
     s: Setting,
@@ -1627,13 +1622,14 @@ def field_view(
     if s.secret:
         out["is_set"] = value is not None and value != ""
         out["house_file_set"] = in_file
-        out["env"] = env_names(file_value) if source == "house_file" else []
+        out["env"] = names(file_value) if source == "house_file" else []
         return out
     out["value"] = value
     out["default"] = s.default
     out["house_file_value"] = file_value if in_file else None
     out["house_file_set"] = in_file
-    out["env"] = env_names(value)
+    # What is saved from the web UI is used as written, whatever it looks like.
+    out["env"] = names(value) if source == "house_file" else []
     if s.fields:
         out["fields"] = [
             {
