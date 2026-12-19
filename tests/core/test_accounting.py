@@ -324,3 +324,172 @@ def test_relay_not_read_counts_nothing():
     feed(ledger, 120, relay=lambda m: m % 30 < 20, relay_observed=False)
     s = ledger.summary(None)
     assert s["burner_hours"] == 0.0 and s["relay_hours"] == 0.0 and s["starts"] == 0
+
+
+# --- unread time, restarts and burner starts (spec 5.6) ----------------------------------
+
+
+def metered(ledger, minutes, *, start=0, day=0, fires=lambda m: False, unread=lambda m: False):
+    """A metered day: the relay on with the burner, except while the relay is unread."""
+    closed = None
+    for m in range(start, start + minutes):
+        seen = not unread(m)
+        closed = (
+            ledger.update(
+                m * MIN,
+                day,
+                relay_on=fires(m),
+                firing=fires(m),
+                calling=set(),
+                below={},
+                minute=m % 1440,
+                relay_observed=seen,
+                relay_unread=not seen,
+                heating_burner=fires(m) if seen else None,
+                store_burner=False if seen else None,
+            )
+            or closed
+        )
+    return closed
+
+
+def test_a_twelve_hour_relay_outage_makes_the_day_partial():
+    ledger = Ledger()
+    # 6 hours of firing, spread evenly; the relay can't be read from 06:00 to 18:00.
+    metered(ledger, 1440, fires=lambda m: m % 60 < 15, unread=lambda m: 360 <= m < 1080)
+    s = ledger.summary(nozzle_lph=1.5)
+    assert s["burner_hours"] == pytest.approx(3.0, abs=0.05)  # only what was seen
+    assert s["relay_unread_s"] == pytest.approx(12 * 3600, abs=60)
+    assert s["unseen_s"] == 0
+    assert s["partial"] is True and s["balance"]["score"] is None
+    assert ledger.today.unread_alert
+
+
+def test_a_short_relay_outage_is_reported_but_the_day_is_whole():
+    ledger = Ledger()
+    metered(ledger, 1440, unread=lambda m: 600 <= m < 608)
+    s = ledger.summary(None)
+    assert s["relay_unread_s"] == 480 and s["partial"] is False
+    assert not ledger.today.unread_alert
+    metered(ledger, 10, start=1440, day=1)
+    assert ledger.summary(None)["relay_unread_s"] == 0  # a new day starts at zero
+
+
+def test_a_house_without_a_relay_has_no_unread_time():
+    ledger = Ledger()
+    feed(ledger, 120, relay_observed=False)
+    s = ledger.summary(None)
+    assert s["relay_unread_s"] == 0 and s["partial"] is False
+
+
+@pytest.mark.parametrize(("minutes", "basis"), [(9, "firing"), (10, "mixed")])
+def test_a_few_unmetered_minutes_leave_the_day_metered(minutes, basis):
+    ledger = Ledger()
+    for m in range(121):
+        ledger.update(
+            m * MIN,
+            0,
+            relay_on=True,
+            firing=True,
+            calling=set(),
+            below={},
+            heating_burner=None if m < minutes else False,
+        )
+    s = ledger.summary(None)
+    assert s["basis"] == basis and s["fallback_s"] == minutes * 60
+
+
+def test_burner_starts_count_one_burner_for_both_circuits():
+    ledger = Ledger()
+    # (heating, store): heating lights, the store joins it, both stop, the store lights.
+    for i, (h, s) in enumerate([(0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (0, 1), (0, 0)]):
+        ledger.update(
+            i * MIN,
+            0,
+            relay_on=True,
+            firing=True,
+            calling=set(),
+            below={},
+            heating_burner=bool(h),
+            store_burner=bool(s),
+        )
+    b = ledger.summary(None)["burner"]
+    assert (b["heating_starts"], b["store_starts"], b["starts"]) == (1, 2, 2)
+    assert b["max_starts_in_hour"] == 2
+    assert b["relights_per_relay_hour"] is None  # 6 minutes of relay time says little
+
+
+def test_relights_inside_calls_and_burner_starts_in_the_last_hour():
+    ledger = Ledger()
+    # One relay call of two hours with the burner lighting every 15 minutes.
+    for m in range(121):
+        ledger.update(
+            m * MIN,
+            0 if m < 90 else 1,  # midnight does not reset the last hour
+            relay_on=True,
+            firing=True,
+            calling=set(),
+            below={},
+            minute=(1350 + m) % 1440,
+            heating_burner=5 <= m % 15 < 10,
+        )
+    yesterday = ledger.history[-1]["burner"]
+    assert yesterday["heating_starts"] == 6 and yesterday["relights_per_relay_hour"] == 4.0
+    assert ledger.summary(None)["burner"]["starts"] == 2
+    assert ledger.burner_starts_last_hour(120 * MIN) == 4
+    assert ledger.summary(None)["starts"] == 0  # relay starts stay relay starts
+
+
+def test_burner_starts_are_unknown_without_metering():
+    ledger = Ledger()
+    feed(ledger, 60, relay=lambda m: m > 10)
+    b = ledger.summary(None)["burner"]
+    assert b["starts"] is None and b["max_starts_in_hour"] is None
+    assert (
+        b["relights"] is b["relights_per_relay_hour"] is None
+        and ledger.burner_starts_last_hour(3600) is None
+    )
+
+
+def test_a_call_that_fires_throughout_has_no_relights():
+    ledger = Ledger()
+    # 12-minute calls every half hour, with the burner on for the whole of each.
+    metered(ledger, 1440, fires=lambda m: 360 <= m < 1200 and m % 30 < 12)
+    s = ledger.summary(None)
+    assert s["starts"] == s["burner"]["heating_starts"] == 28
+    assert s["burner"]["relights"] == 0 and s["burner"]["relights_per_relay_hour"] == 0.0
+
+
+def lost_power(relay_on, live=True, store=False):
+    """Two hours with the power readings missing from minute 30 to 75."""
+    ledger = Ledger()
+    for m in range(121):
+        lost = 30 <= m < 75
+        ledger.update(
+            m * MIN,
+            0,
+            relay_on=relay_on,
+            firing=relay_on,
+            calling=set(),
+            below={},
+            minute=m,
+            live=live,
+            heating_burner=None if lost and not store else False,
+            store_burner=None if lost else False,
+            relay_unread=lost,
+        )
+    return ledger
+
+
+def test_a_lost_power_reading_is_counted_once():
+    # The heating relay is on: its time stands in for the burner's, so none is missing.
+    ledger = lost_power(relay_on=True)
+    s = ledger.summary(None)
+    assert (s["fallback_s"], s["relay_unread_s"]) == (2700, 0)
+    assert s["basis"] == "mixed" and not s["partial"] and not ledger.today.unread_alert
+    # In a dry run relay time is not burner time, so those minutes went uncounted.
+    s = lost_power(relay_on=True, live=False).summary(None)
+    assert (s["fallback_s"], s["relay_unread_s"], s["partial"]) == (0, 2700, True)
+    # The store's reading alone: nothing stands in for it.
+    s = lost_power(relay_on=False, store=True).summary(None)
+    assert (s["fallback_s"], s["relay_unread_s"]) == (0, 2700)

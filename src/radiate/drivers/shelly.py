@@ -21,10 +21,13 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import re
 import secrets
-from collections.abc import Sequence
-from dataclasses import dataclass
+import statistics
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +51,14 @@ MAX_WINDOWS = 4
 FROST_C = 7.0  # a room held this low all day wants no fallback heat
 # The watchdog script's own `HEATING` windows, used when the schedules give none.
 DEFAULT_HEATING_WINDOWS = [[330, 510], [960, 1350]]
+# A channel with this much relay-on time and no firing reading loses its proof, or, if it
+# has none, is reported (`BurnerMeter.problem`), as is a firing level within this margin
+# of the threshold: neither can be trusted to count the burner.
+NO_FIRING_AFTER_S = 24 * 3600.0
+MARGIN = 0.15
+LEVEL_READINGS = 15  # readings the firing level is the median of
+LEVEL_MIN = 5  # and the fewest it needs
+METER_GAP_S = 300.0  # the most relay-on time one reading can add
 
 
 class ShellyError(RuntimeError):
@@ -197,25 +208,81 @@ class BurnerMeter:
     on or not. So: firing at or above `threshold_w`, stopped below `threshold_w -
     hysteresis_w`, unchanged in between (a relight's single high reading or a dip).
 
-    Only trusted once the channel has read at or above the threshold since Radiate
-    started: where the relay switches a low-current demand line, the burner's load
-    never passes through it and a low reading proves nothing. Until then, None.
+    Only trusted once the channel has read at or above the threshold: where the relay
+    switches a low-current demand line, the burner's load never passes through it and a
+    low reading proves nothing. Until then, None. The proof is kept across restarts
+    (`dump`, `restore`), so a restart does not count relay time as burner time until
+    the burner next fires. It lapses after `NO_FIRING_AFTER_S` of relay-on time without
+    a firing reading: the wiring might have changed, or one stray reading proved it.
     """
 
     threshold_w: float = 100.0
     hysteresis_w: float = 20.0
     proven: bool = False
     firing: bool = False
+    # Proven and on, but the last reading had no power value. A relay that is off fires
+    # nothing, so there is nothing to lose.
+    lost: bool = False
+    # Relay-on time read since the channel last showed firing, or since its proof lapsed.
+    quiet_s: float = 0.0
+    # The last readings at or near the threshold and above: their median is the level the
+    # burner reads at while it fires, whether or not that is enough to count.
+    high: list[float] = field(default_factory=list)
 
-    def update(self, status: SwitchStatus | None) -> bool | None:
-        """The burner as of this reading, or None when the channel is not metered."""
+    def update(self, status: SwitchStatus | None, dt_s: float = 0.0) -> bool | None:
+        """The burner as of this reading, or None when the channel is not metered.
+        `dt_s`: the time since the reading before."""
         if status is None or status.apower is None:
+            self.lost = self.proven and (status is None or status.output)
             return None
+        self.lost = False
+        if status.output:
+            self.quiet_s += min(max(0.0, dt_s), METER_GAP_S)
+        if status.apower >= self.threshold_w * (1 - MARGIN):
+            self.high = [*self.high, status.apower][-LEVEL_READINGS:]
         if status.apower >= self.threshold_w:
             self.proven = self.firing = True
+            self.quiet_s = 0.0
+        elif self.proven and self.quiet_s >= NO_FIRING_AFTER_S:
+            self.proven = self.firing = False
+            self.quiet_s = 0.0
         elif not status.output or status.apower < self.threshold_w - self.hysteresis_w:
             self.firing = False
         return self.firing if self.proven else None
+
+    @property
+    def level_w(self) -> float | None:
+        """What the channel reads while the burner fires, or None with too few readings."""
+        return statistics.median(self.high) if len(self.high) >= LEVEL_MIN else None
+
+    @property
+    def problem(self) -> str | None:
+        """Why this channel may not count firing properly: `level` (its firing level is
+        within 15 % of the threshold), `no_firing` (unproven after 24 hours of relay-on
+        time), or None."""
+        level = self.level_w
+        if level is not None and abs(level - self.threshold_w) <= MARGIN * self.threshold_w:
+            return "level"
+        unproven = not self.proven and self.quiet_s >= NO_FIRING_AFTER_S
+        return "no_firing" if unproven else None
+
+    def dump(self) -> dict[str, Any]:
+        return {"proven": self.proven, "quiet_s": self.quiet_s, "high": list(self.high)}
+
+    def restore(self, data: Any) -> None:
+        """Take back what `dump` gave. Anything malformed is left as at a first start."""
+        if not isinstance(data, dict):
+            return
+        self.proven = data.get("proven") is True
+        quiet, high = data.get("quiet_s"), data.get("high")
+        if _is_number(quiet) and quiet >= 0:
+            self.quiet_s = float(quiet)
+        if isinstance(high, list) and all(_is_number(v) for v in high):
+            self.high = [float(v) for v in high][-LEVEL_READINGS:]
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -288,7 +355,15 @@ class ShellyRpc:
 class ShellyBoiler:
     """The two boiler channels, heartbeat and watchdog on one Shelly."""
 
-    def __init__(self, cfg: ShellyConfig, rpc: ShellyRpc, dry_run: bool = True):
+    def __init__(
+        self,
+        cfg: ShellyConfig,
+        rpc: ShellyRpc,
+        dry_run: bool = True,
+        clock: Callable[[], float] = time.monotonic,
+    ):
+        self._clock = clock
+        self._read_at: float | None = None  # the last successful read
         self.cfg = cfg
         self.rpc = rpc
         self.dry_run = dry_run
@@ -338,9 +413,84 @@ class ShellyBoiler:
         self.store = _switch(s)
         self.reachable = True
         self.auth_problem = None
+        now = self._clock()
+        dt = 0.0 if self._read_at is None else now - self._read_at
+        self._read_at = now
         if self._meters is not None:
-            self.heating_burner = self._meters[0].update(self.heating)
-            self.store_burner = self._meters[1].update(self.store)
+            self.heating_burner = self._meters[0].update(self.heating, dt)
+            self.store_burner = self._meters[1].update(self.store, dt)
+
+    # --- burner metering --------------------------------------------------------------
+
+    @property
+    def meter_lost(self) -> bool:
+        """A channel that is on, and has shown the burner firing, gave no power reading."""
+        return self._meters is not None and any(m.lost for m in self._meters)
+
+    def _channels(self) -> tuple[tuple[str, int], tuple[str, int]]:
+        return (("heating", self.cfg.heating_switch), ("store", self.cfg.store_switch))
+
+    def _meter_key(self, switch: int) -> list[Any]:
+        """What a channel's proof holds for: this channel on this relay, judged by these
+        thresholds. A change to any of them starts the proof again."""
+        c = self.cfg
+        return [c.host, switch, c.burner_threshold_w, c.burner_hysteresis_w]
+
+    def meter_memory(self) -> dict[str, Any]:
+        """What the meters have learned of each channel, for the runtime to save."""
+        if self._meters is None:
+            return {}
+        return {
+            name: {"key": self._meter_key(switch), **meter.dump()}
+            for (name, switch), meter in zip(self._channels(), self._meters, strict=True)
+        }
+
+    def restore_meter_memory(self, data: Any) -> None:
+        """Take back `meter_memory`, channel by channel, where the relay, the channel and
+        the thresholds are still the same."""
+        if self._meters is None or not isinstance(data, dict):
+            return
+        for (name, switch), meter in zip(self._channels(), self._meters, strict=True):
+            saved = data.get(name)
+            if isinstance(saved, dict) and saved.get("key") == self._meter_key(switch):
+                meter.restore(saved)
+
+    def metering_problems(self) -> list[str]:
+        """What to tell a person about a channel that may not count firing properly."""
+        if self._meters is None:
+            return []
+        out = []
+        for (name, _), meter in zip(self._channels(), self._meters, strict=True):
+            label = {"heating": "Heating", "store": "Hot water"}[name]
+            problem = meter.problem
+            if problem == "level":
+                out.append(
+                    f"{label} burner metering is marginal: the channel reads close to the "
+                    f"{meter.threshold_w:g} W that counts as firing. Check Firing above in "
+                    "Settings, Boiler relay"
+                )
+            elif problem == "no_firing":
+                out.append(
+                    f"{label} burner metering has seen no firing in 24 hours of relay time, so "
+                    "its oil may not be counted. Check Firing above in Settings, Boiler "
+                    "relay, or turn burner metering off if the relay doesn't carry the "
+                    "boiler's power"
+                )
+        return out
+
+    def _metering_view(self) -> dict[str, Any] | None:
+        if self._meters is None:
+            return None
+        return {
+            name: {
+                "proven": meter.proven,
+                "level_w": round(meter.level_w, 1) if meter.level_w is not None else None,
+                "threshold_w": meter.threshold_w,
+                "relay_h_without_firing": round(meter.quiet_s / 3600, 1),
+                "problem": meter.problem,
+            }
+            for (name, _), meter in zip(self._channels(), self._meters, strict=True)
+        }
 
     async def command(
         self, heating: bool, store: bool, unix_now: int, heartbeat: bool = True
@@ -437,6 +587,8 @@ class ShellyBoiler:
             # The burner firing, from the power reading (None: not metered).
             "heating_burner": self.heating_burner,
             "store_burner": self.store_burner,
+            # How well each channel's power reading shows the burner (None: turned off).
+            "burner_metering": self._metering_view(),
             "shelly_errors": self.errors,
         }
 

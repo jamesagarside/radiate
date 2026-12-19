@@ -7,7 +7,21 @@ import argparse
 import asyncio
 import contextlib
 import os
+import signal
 import sys
+
+# How long to wait for open requests to end when the server stops, and again once they are
+# cancelled. The state is saved before that, but Docker kills a container after 10 seconds.
+SHUTDOWN_S = 2.0
+
+
+def _stop_on_sigterm() -> asyncio.Event:
+    """An event set when the process is asked to stop (SIGTERM, as Docker, Kubernetes and
+    systemd send), so the server saves its state and closes instead of being killed."""
+    stop = asyncio.Event()
+    with contextlib.suppress(NotImplementedError):  # Windows has no loop signal handlers
+        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
+    return stop
 
 
 def _serve(args: argparse.Namespace) -> None:
@@ -33,6 +47,7 @@ def _serve(args: argparse.Namespace) -> None:
     async def main() -> None:
         import aiohttp
 
+        stop = _stop_on_sigterm()  # first, so a stop during a slow start is not lost
         session = aiohttp.ClientSession()
         cleanup = []
         if site is None:
@@ -77,12 +92,13 @@ def _serve(args: argparse.Namespace) -> None:
             security=security,
             trusted_proxies=auth_cfg.trusted_proxies,
         )
-        runner = web.AppRunner(app)
+        runner = web.AppRunner(app, shutdown_timeout=SHUTDOWN_S)
         await runner.setup()
         await web.TCPSite(runner, args.host, args.port).start()
         print(f"{banner} on http://{args.host}:{args.port}")
         try:
-            await asyncio.Event().wait()
+            await stop.wait()
+            print("Stopping: saving state")
         finally:
             await runtime.stop()
             if runtime.exporter is not None:
@@ -301,6 +317,8 @@ async def _start_live(site, session):
         log.info("household: saved from the web UI, in %s", Path(site.data_dir))
     for warning in _household_warnings(site):
         log.warning("household: %s", warning)
+    for warning in site.warnings:
+        log.warning("config: %s", warning)
     for note in site.notes:
         log.info("config: %s", note)
     store = Store(Path(site.data_dir) / "radiate.db")
@@ -435,6 +453,8 @@ def _check_config(args: argparse.Namespace) -> None:
     if line:
         print(f"  {line}")
     for warning in _household_warnings(site):
+        print(f"  warning: {warning}")
+    for warning in site.warnings:
         print(f"  warning: {warning}")
     for r in site.house.rooms:
         dev = site.devices[r.id]

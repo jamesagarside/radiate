@@ -5,6 +5,7 @@ import yaml
 
 from radiate.config import ConfigError, load_site, parse_day, parse_site, parse_week
 from radiate.config.schedule import ScheduleError
+from radiate.config.site import nozzle_warning
 from radiate.core.outdoor import OutdoorSource
 from radiate.core.types import DemandMode, HeatSource, RoomRole
 from radiate.sim.reference import ROOMS, setpoint
@@ -394,3 +395,20 @@ def test_shelly_burner_hysteresis_below_the_threshold():
     shelly = {"host": "192.0.2.10", "burner_threshold_w": 50, "burner_hysteresis_w": 60}
     with pytest.raises(ConfigError, match="burner_hysteresis_w: must be less than"):
         parse_site(minimal(shelly=shelly))
+
+
+@pytest.mark.parametrize(
+    ("nozzle", "output", "warns"),
+    [(0.35, 13, True), (1.5, 13, False), (0.88, 13, True), (0.89, 13, False), (2.5, 13, True)],
+)
+def test_a_nozzle_rating_far_from_the_boilers_output_warns(nozzle, output, warns):
+    site = parse_site(minimal(boiler={"nozzle_lph": nozzle, "output_kw": output}))
+    assert bool(site.warnings) is warns
+    if nozzle == 0.35:
+        (text,) = site.warnings
+        assert "3.1 kW" in text and "US gal/h" in text and "1.32 L/h" in text
+
+
+def test_no_nozzle_rating_or_no_output_is_not_a_warning():
+    assert parse_site(minimal()).warnings == ()
+    assert nozzle_warning(None, 13) is None and nozzle_warning("x", 13) is None

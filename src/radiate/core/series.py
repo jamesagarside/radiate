@@ -156,7 +156,7 @@ METRICS: tuple[Metric, ...] = (
         "",
         STATE,
         HOUSE,
-        "1 while the burner fires, where the boiler reports it.",
+        "1 while the burner fires for heating, from the relay's power reading.",
     ),
     Metric(
         "boiler.power",
@@ -173,6 +173,30 @@ METRICS: tuple[Metric, ...] = (
         STATE,
         HOUSE,
         "1 while the hot-water store relay reads on.",
+    ),
+    Metric(
+        "store.burner",
+        "Hot water burner",
+        "",
+        STATE,
+        HOUSE,
+        "1 while the burner fires for the hot-water store, from the relay's power reading.",
+    ),
+    Metric(
+        "store.power",
+        "Hot water power",
+        "W",
+        GAUGE,
+        HOUSE,
+        "Power through the hot-water store relay, where the relay measures it.",
+    ),
+    Metric(
+        "oil.level",
+        "Oil level",
+        "L",
+        GAUGE,
+        HOUSE,
+        "The oil tank's level as Radiate has it, from the tank sensor's readings.",
     ),
     Metric(
         "people.home",
@@ -267,6 +291,9 @@ def tick_values(data: Any) -> dict[str, float]:
         out["boiler.state"] = float(BOILER_LEVELS.index(state))
     put("boiler.burner", observed.get("burner"))
     put("boiler.power", observed.get("power_w"))
+    put("store.burner", observed.get("store_burner"))
+    put("store.power", observed.get("store_power_w"))
+    put("oil.level", observed.get("oil_litres"))
     people, away = _num(observed.get("people")), _num(observed.get("away"))
     if people is not None and people > 0 and away is not None:
         out["people.away"] = away
@@ -279,13 +306,15 @@ def observed_values(
     telemetry: dict | None,
     people: int,
     away: int,
+    oil_litres: float | None = None,
 ) -> dict[str, Any]:
     """The values a tick records beside the snapshot and actions, for raw data only.
 
     `targets`: each controllable room's target and whether it calls for heat, from the
-    engine state after `decide`. `telemetry`: the driver's, for the burner (the
-    simulator) and the heating relay's power (a Shelly). People are counts only, so no
-    one's name or ID is recorded.
+    engine state after `decide`. `telemetry`: the driver's, for the burner (`burner` from
+    the simulator, `heating_burner` and `store_burner` from a Shelly) and each relay
+    channel's power. `oil_litres`: the tank level, if there is one. People are counts
+    only, so no one's name or ID is recorded.
     """
     out: dict[str, Any] = {
         "rooms": {
@@ -294,12 +323,21 @@ def observed_values(
         }
     }
     tele = telemetry if isinstance(telemetry, dict) else {}
-    burner = tele.get("burner")
-    if isinstance(burner, bool):
-        out["burner"] = burner
-    power = _num(tele.get("heating_power_w"))
-    if power is not None and not isinstance(tele.get("heating_power_w"), bool):
-        out["power_w"] = round(power, 1)
+    for name, keys in (
+        ("burner", ("burner", "heating_burner")),
+        ("store_burner", ("store_burner",)),
+    ):
+        for key in keys:
+            if isinstance(tele.get(key), bool):
+                out[name] = tele[key]
+                break
+    for name, key in (("power_w", "heating_power_w"), ("store_power_w", "store_power_w")):
+        power = tele.get(key)
+        if not isinstance(power, bool) and (watts := _num(power)) is not None:
+            out[name] = round(watts, 1)
+    level = _num(oil_litres)
+    if level is not None:
+        out["oil_litres"] = round(level, 1)
     if people > 0:
         out["people"] = people
         out["away"] = away

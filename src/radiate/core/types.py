@@ -240,6 +240,9 @@ class Snapshot:
     # driver could not read it and stood in the last command, which in dry run was
     # never sent. Learning and accounting then ignore the relay (spec 4.6, 5.6).
     relay_observed: bool = True
+    # There is a relay, but this tick it, or a power reading it has given before, could
+    # not be read: accounting counts the time as unread (spec 5.6). False without a relay.
+    relay_unread: bool = False
     # The burner firing for each channel, from the relay's power metering (spec 3,
     # 5.6). None: not metered. With it, heat availability and accounting follow the
     # burner rather than the relay, which the boiler's own thermostat cycles inside.

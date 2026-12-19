@@ -288,3 +288,70 @@ def test_older_saves_take_burner_time_as_relay_time():
     assert r.burner_s == r.relay_s == r.fallback_s == 3600.0 and r.metered_s == 0.0
     assert restored.ledger.summary(None)["basis"] == "relay"
     assert restored.rooms["bedroom_1"].est.doubt == 0
+
+
+def test_the_first_tick_after_a_restart_counts_the_whole_gap_as_unseen():
+    from radiate.core.accounting import Ledger
+
+    def tick(led, now, minute):
+        led.update(
+            now,
+            0,
+            relay_on=True,
+            firing=True,
+            calling=set(),
+            below={},
+            minute=minute,
+            heating_burner=minute > 600,
+            store_burner=False,
+        )
+
+    cfg = house_config()
+    st = EngineState.new(cfg)
+    st.ledger = Ledger()
+    for m in range(61):
+        tick(st.ledger, 1000.0 + m * 60, 600 + m)
+    unseen = st.ledger.today.unseen_s  # the day began at 10:00
+    burned = st.ledger.today.burner_s
+    data = json.loads(json.dumps(dump_state(st, st.ledger.last_t)))
+    led = load_state(cfg, data, now=5.0, elapsed_s=240.0)[0].ledger
+    tick(led, 5.0, 664)
+    tick(led, 65.0, 665)
+    assert led.today.unseen_s == unseen + 240.0
+    assert led.today.burner_s == burned + 60.0  # nothing made up for the gap
+    s = led.summary(None)
+    assert s["basis"] == "firing"
+    assert s["burner"]["starts"] == 1  # still lit, so not a second start
+    assert led.burner_starts_last_hour(65.0) is not None
+
+
+def test_unread_time_and_burner_starts_survive_a_restart():
+    from radiate.core.accounting import Ledger
+
+    cfg = house_config()
+    st = EngineState.new(cfg)
+    st.ledger = Ledger()
+    for m in range(31):
+        unread = m >= 20
+        st.ledger.update(
+            m * 60.0,
+            0,
+            relay_on=False,
+            firing=False,
+            calling=set(),
+            below={},
+            relay_observed=not unread,
+            relay_unread=unread,
+            heating_burner=None if unread else m in (5, 10),
+        )
+    data = json.loads(json.dumps(dump_state(st, 1800.0)))
+    led = load_state(cfg, data, now=0.0, elapsed_s=0.0)[0].ledger
+    assert led.today.relay_unread_s == st.ledger.today.relay_unread_s > 0
+    assert led.summary(None)["burner"]["starts"] == 2
+    assert led.burner_starts_last_hour(0.0) is None  # not known until the burner is read
+    led.update(60.0, 0, relay_on=False, firing=False, calling=set(), below={}, heating_burner=False)
+    assert led.burner_starts_last_hour(60.0) == 2
+    # A state saved before this release has neither.
+    del data["accounting"]["relay_unread_s"]
+    old, problems = load_state(cfg, data, now=0.0, elapsed_s=0.0)
+    assert problems == [] and old.ledger.today.relay_unread_s == 0.0

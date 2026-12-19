@@ -92,6 +92,24 @@ from radiate.server.savings import DailyHistory, day_estimate, savings_view
 LOG = logging.getLogger(__name__)
 INDEX_CHUNK = 200  # ticks the raw data index reads at a time while it catches up
 EXPORT_ERROR_LOG_S = 3600.0
+SAVE_ERROR_LOG_S = 3600.0
+TICK_ERROR_LOG_S = 3600.0  # a failing tick logs its traceback this often, per kind of error
+# Ticks, or saves, that must fail in a row before an alert says so: one locked database or
+# one bad reading is only logged.
+FAILURES_BEFORE_ALERT = 3
+# A loop with no finished tick for this long has stalled, and `health` says so. A loop
+# that ticks more slowly than usual (a slow demo) gets three of its own intervals.
+STALLED_AFTER_S = 300.0
+LOOP_FAILED = Reason(
+    "server.loop_failed",
+    "Radiate's control loop keeps failing, so it might not be controlling the heating. "
+    "Check the server's log",
+)
+SAVE_FAILED = Reason(
+    "server.save_failed",
+    "Radiate can't save its state, so a restart would lose today's figures and recent "
+    "learning. Check the disk space and the server's log",
+)
 # OpenTelemetry log records made between two ticks, at most. A flood of security
 # events past this is still in the security log, just not exported.
 OTLP_EVENTS_MAX = 2000
@@ -128,6 +146,8 @@ class Driver(Protocol):
     # Optional: `sensor_memory()` and `restore_sensor_memory(data)`, the room sensors'
     # last readings with when they were taken, saved with the engine state and given
     # back at start (spec 7, fail warm).
+    # Optional: `meter_memory()` and `restore_meter_memory(data)`, what burner metering
+    # has learned of each relay channel, saved and given back the same way (spec 5.6).
     # Optional: `history_days`, days of ticks to record in the state database. Only the
     # live driver sets it, so the demo never records.
     # Optional: `outdoor_age_s()`, the age in seconds of the outdoor reading in the last
@@ -195,7 +215,9 @@ class Runtime:
     exporter: object | None = None  # radiate.export.elastic.ElasticExporter
     otlp: object | None = None  # radiate.export.otlp.OtlpExporter
     store: object | None = None  # radiate.server.store.Store; None keeps state in memory
-    save_every_s: float = 300.0
+    # Engine state is saved this often. Just under a minute, so a live loop's timing never
+    # skips a tick: a crash loses at most a minute of the day's accounting.
+    save_every_s: float = 55.0
     wall: Callable[[], float] = field(default=lambda: time.time())  # Unix time
     recorder: object | None = None  # radiate.server.history.Recorder; set by restore()
     # Household and away (radiate.config.away). Away times are wall-clock seconds.
@@ -240,6 +262,16 @@ class Runtime:
     _away_log: list[Reason] = field(default_factory=list)  # for the exporter, next tick
     _alert_keys: set[tuple[str, str | None, str]] = field(default_factory=set)
     _task: asyncio.Task | None = None
+    _interval_s: float = 60.0  # the running loop's
+    # When the loop started and when a tick last finished controlling (`time.monotonic`).
+    _loop_started_at: float | None = None
+    _ticked_at: float | None = None
+    _tick_failures: int = 0  # in a row
+    _tick_traced: dict[type, float] = field(default_factory=dict)  # error: last traceback
+    _save_failures: int = 0  # ticks in a row with a save that failed
+    _save_error_at: float | None = None
+    # Saves that failed, by what they save, tried again each tick until they land.
+    _unsaved: dict[str, Callable[[], None]] = field(default_factory=dict)
     # Learning notes, oldest first: {"at" (Unix s), "code", "message", "room_id"}.
     learning_notes: list[dict] = field(default_factory=list)
     _index_task: asyncio.Task | None = None
@@ -292,6 +324,10 @@ class Runtime:
         restore_sensors = getattr(self.driver, "restore_sensor_memory", None)
         if saved_sensors is not None and callable(restore_sensors):
             restore_sensors(saved_sensors[0])
+        saved_meters = self.store.get(METERS_KEY)
+        restore_meters = getattr(self.driver, "restore_meter_memory", None)
+        if saved_meters is not None and callable(restore_meters):
+            restore_meters(saved_meters[0])
         saved_outdoor = self.store.get(OUTDOOR_KEY)
         if saved_outdoor is not None:
             self.ha_outdoor = _restore_outdoor(saved_outdoor[0])
@@ -404,7 +440,33 @@ class Runtime:
         memory = getattr(self.driver, "sensor_memory", None)
         if callable(memory):
             self.store.put("sensors", memory())
+        meters = getattr(self.driver, "meter_memory", None)
+        if callable(meters):
+            self.store.put(METERS_KEY, meters())
         self._saved_at = now
+
+    def _keep(self, what: str, write: Callable[[], None]) -> None:
+        """Save during a tick. A save that fails (a locked database, a full disk) must not
+        stop the tick: it is logged and tried again on the next one."""
+        try:
+            write()
+        except Exception as err:
+            self._unsaved[what] = write
+            t = time.monotonic()
+            if self._save_error_at is None or t - self._save_error_at >= SAVE_ERROR_LOG_S:
+                self._save_error_at = t
+                LOG.warning("could not save the %s, trying again each minute: %r", what, err)
+        else:
+            self._unsaved.pop(what, None)
+
+    def _retry_saves(self) -> None:
+        """Once a tick: the saves that failed before, and how many ticks that has lasted."""
+        for what, write in list(self._unsaved.items()):
+            self._keep(what, write)
+        self._save_failures = self._save_failures + 1 if self._unsaved else 0
+        if not self._unsaved and self._save_error_at is not None:
+            self._save_error_at = None
+            LOG.info("saving again")
 
     def _save_runtime(self, now: float) -> None:
         if self.store is None:
@@ -669,7 +731,7 @@ class Runtime:
             self.overrides.pop(rid, None)
             self.override_meta.pop(rid, None)
         if expired:
-            self._save_runtime(now)
+            self._keep("settings", lambda: self._save_runtime(self.driver.clock()))
 
     def set_fire(self, room_id: str, lit: bool) -> float | None:
         """Set or clear the manual fire flag. A flag set lasts `fire_flag_max_s`, and
@@ -934,7 +996,7 @@ class Runtime:
             changed = True
         if changed:
             self._evidence_what = what
-            self._save_away()
+            self._keep("away state", self._save_away)
             self._update_away()
 
     def report_ha_persons(self, persons: list[dict]) -> None:
@@ -994,7 +1056,7 @@ class Runtime:
         tidied = {pid: tidy(p, now) for pid, p in self.presence.items()}
         if tidied != self.presence:
             self.presence = {pid: p for pid, p in tidied.items() if not p.empty}
-            self._save_away()
+            self._keep("away state", self._save_away)
         delay_s, lead_s, stale_s = self._delay_s(), self._lead_s(), self._stale_s()
         away = effective_away(
             self.people,
@@ -1399,6 +1461,7 @@ class Runtime:
 
     async def step(self) -> Actions:
         now = self.driver.clock()
+        self._retry_saves()
         self._expire_overrides(now)
         self._expire_fire(now)
         self._update_away()
@@ -1431,6 +1494,8 @@ class Runtime:
         extra = driver_alerts() if callable(driver_alerts) else []
         if self.outdoor is not None and self.outdoor.alert is not None:
             extra.append(self.outdoor.alert)
+        if self._save_failures >= FAILURES_BEFORE_ALERT:
+            extra.append(SAVE_FAILED)
         actions.alerts.extend(extra)
         wall = self.wall()
         observed = self._observed() if compact is not None else None
@@ -1439,14 +1504,16 @@ class Runtime:
         if self.store is not None and (
             self._saved_at is None or now - self._saved_at >= self.save_every_s
         ):
-            self.save()
+            self._keep("engine state", self.save)
         self.last_actions, self.last_snapshot = actions, snap
+        self._ticked_at = time.monotonic()
         self.relay_history.append((now, actions.heating_relay, actions.store_relay))
         estimate = None
         if actions.day_summary is not None:
-            self.daily.add(actions.day_summary)
-            self.tank.close_day(actions.day_summary, wall)
-            self._save_tank()
+            summary = actions.day_summary
+            self._keep("closed day", lambda: self.daily.add(summary))
+            self.tank.close_day(summary, wall)
+            self._keep("oil tank", self._save_tank)
             if self.exporter is not None or self.otlp is not None:
                 estimate = self._day_estimate(actions.day_summary)
         # Reasons for the exporters, each with whether it is an alert.
@@ -1464,7 +1531,7 @@ class Runtime:
                 self._note(self.wall(), r.code, r.message, r.room_id)
                 noted = True
         if noted:
-            self._save_notes()
+            self._keep("learning notes", self._save_notes)
         # Alerts repeat every tick while they hold; log each one when it first appears
         # or when its message changes.
         keys = set()
@@ -1493,11 +1560,7 @@ class Runtime:
             self.exporter.record(payload, logged)
             if actions.day_summary is not None:
                 self.exporter.record_daily(actions.day_summary, estimate=estimate)
-        for q in list(self.listeners):
-            if q.full():
-                with contextlib.suppress(asyncio.QueueEmpty):
-                    q.get_nowait()
-            q.put_nowait(payload)
+        self._tell(payload)
         return actions
 
     def _compact(self, actions: Actions) -> dict | None:
@@ -1516,8 +1579,13 @@ class Runtime:
                 for rc in self.cfg.rooms
                 if (rs := self.state.rooms.get(rc.id)) is not None
             }
+            tank = self.oil_tank_view()
             return observed_values(
-                targets, self.driver.telemetry(), len(self.people), len(self.away)
+                targets,
+                self.driver.telemetry(),
+                len(self.people),
+                len(self.away),
+                None if tank["stale"] else tank["level_litres"],
             )
         except Exception as err:
             LOG.debug("observed values skipped: %s", err)
@@ -1649,10 +1717,66 @@ class Runtime:
         self.decisions.append(DecisionRecord(now, r.code, r.message, r.room_id))
 
     async def run(self, interval_s: float) -> None:
+        """Tick for ever. A tick that fails is logged and the next one runs as usual: the
+        boiler must not lose its controller to one bad reading or a full disk."""
         while True:
             started = time.monotonic()
-            await self.step()
+            try:
+                await self.step()
+            except Exception as err:
+                self._tick_failed(err)
+            else:
+                if self._tick_failures >= FAILURES_BEFORE_ALERT:
+                    LOG.info("control loop: working again")
+                    self.telemetry_event(
+                        telemetry.alert_cleared_record(LOOP_FAILED.code, LOOP_FAILED.message)
+                    )
+                self._tick_failures = 0
             await asyncio.sleep(max(0.0, interval_s - (time.monotonic() - started)))
+
+    def _tick_failed(self, err: Exception) -> None:
+        self._tick_failures += 1
+        t = time.monotonic()
+        traced = self._tick_traced.get(type(err))
+        full = traced is None or t - traced >= TICK_ERROR_LOG_S
+        if full:
+            self._tick_traced[type(err)] = t
+        LOG.error(
+            "control loop: tick failed (%d in a row): %r",
+            self._tick_failures,
+            err,
+            exc_info=err if full else None,
+        )
+        if self._tick_failures == FAILURES_BEFORE_ALERT:
+            self._log(self.driver.clock(), LOOP_FAILED)
+            self.telemetry_event(
+                telemetry.reason_record(LOOP_FAILED.code, LOOP_FAILED.message, alert=True)
+            )
+        if self._tick_failures >= FAILURES_BEFORE_ALERT:
+            # No tick reaches the listeners, so tell them here that the state is old.
+            with contextlib.suppress(Exception):
+                self._tell(self.describe())
+
+    def _tell(self, payload: dict) -> None:
+        for q in list(self.listeners):
+            if q.full():
+                with contextlib.suppress(asyncio.QueueEmpty):
+                    q.get_nowait()
+            q.put_nowait(payload)
+
+    def health(self) -> dict:
+        """Whether the control loop is running, for `GET /api/v1/health`. `last_tick_age_s`
+        is the time since a tick last finished controlling, or None before the first. Not
+        `ok` once that, or the time since the loop started, passes 5 minutes."""
+        now = time.monotonic()
+        age = None if self._ticked_at is None else now - self._ticked_at
+        waiting = max((t for t in (self._ticked_at, self._loop_started_at) if t), default=None)
+        stalled = (
+            self._loop_started_at is not None
+            and waiting is not None
+            and now - waiting > max(STALLED_AFTER_S, 3 * self._interval_s)
+        )
+        return {"ok": not stalled, "last_tick_age_s": None if age is None else round(age, 1)}
 
     async def index_raw_data(self) -> None:
         """Keep the raw data index up to date, in small chunks so the loop never waits."""
@@ -1670,6 +1794,7 @@ class Runtime:
 
     def start(self, interval_s: float) -> None:
         loop = asyncio.get_running_loop()
+        self._interval_s, self._loop_started_at = interval_s, time.monotonic()
         self._task = loop.create_task(self.run(interval_s))
         if getattr(self.recorder, "index", None) is not None:
             self._index_task = loop.create_task(self.index_raw_data())
@@ -1678,9 +1803,17 @@ class Runtime:
         for task in (self._task, self._index_task):
             if task:
                 task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
+                try:
                     await task
-        self.save()
+                except asyncio.CancelledError:
+                    pass
+                except Exception:  # it had already failed: the state must still be saved
+                    LOG.exception("a background task had failed")
+        self._loop_started_at = None  # stopped on purpose, not stalled
+        try:
+            self.save()
+        except Exception:  # the rest of the shutdown must still run
+            LOG.exception("could not save the state on shutdown")
 
     # --- views ---------------------------------------------------------------------------
 
@@ -1829,6 +1962,9 @@ class Runtime:
         guard = st.boiler
         sc = st.short_cycle
         burns, stores = _intervals(self.relay_history, now)
+        alerts = list(acts.alerts) if acts else []
+        if self._tick_failures >= FAILURES_BEFORE_ALERT:
+            alerts.insert(0, LOOP_FAILED)
         return {
             "now": now,
             "minute_of_day": self.driver.wall_minutes(),
@@ -1851,6 +1987,9 @@ class Runtime:
                 else 0,
                 "state_elapsed_s": now - guard.since,
                 "starts_last_hour": guard.starts_last_hour(now),
+                # Times the burner itself lit in the last hour, for heating or hot water,
+                # from power metering (None: not metered). `starts_last_hour` is the relay.
+                "burner_starts_last_hour": st.ledger.burner_starts_last_hour(now),
                 # Hand-back (spec 5.7): this burn was started outside Radiate (the Shelly
                 # watchdog, a manual switch) and adopted, so it gets a full minimum burn.
                 "adopted": guard.state is BoilerState.FIRING and guard.external,
@@ -1886,13 +2025,11 @@ class Runtime:
                 "yesterday": st.ledger.history[-1] if st.ledger.history else None,
             },
             "timeline": {"burns": burns, "store": stores, "window_s": 86400},
-            "alerts": [a.message for a in acts.alerts] if acts else [],
+            "alerts": [a.message for a in alerts],
             # The same alerts with their codes, for clients that act on them.
             "alert_details": [
-                {"code": a.code, "message": a.message, "room_id": a.room_id} for a in acts.alerts
-            ]
-            if acts
-            else [],
+                {"code": a.code, "message": a.message, "room_id": a.room_id} for a in alerts
+            ],
             "telemetry": self.driver.telemetry(),
             "settings": self.settings(),
             # Learned state dropped, migrated or reset in the last 14 days (ADR-0007),
@@ -1904,6 +2041,7 @@ class Runtime:
 
 
 OUTDOOR_KEY = "outdoor_ha"
+METERS_KEY = "burner_meters"
 TANK_KEY = "oil_tank"
 HA_PERSONS_KEY = "ha_persons"
 

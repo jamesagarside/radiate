@@ -352,8 +352,9 @@ SECTIONS: list[Section] = [
             _num(
                 "boiler.nozzle_lph",
                 "Nozzle rating",
-                "Litres of oil an hour, from the service sheet. Needed for oil "
-                "accounting and savings.",
+                "Litres of oil an hour. Needed for oil accounting and savings. A service "
+                "sheet often gives the nozzle size in US gal/h instead: L/h = US gal/h x "
+                "3.785 x sqrt(bar / 7), with the pump pressure in bar.",
                 "L/h",
                 0.1,
                 10,

@@ -12,7 +12,7 @@ import math
 from dataclasses import dataclass, field
 
 from . import disturbance, provenance
-from .accounting import Ledger
+from .accounting import UNREAD_MESSAGE, Ledger
 from .allocator import Allocation, AllocRoom, allocate
 from .boiler import HIDDEN_RELAY_S, BoilerGuard
 from .disturbance import DisturbanceState
@@ -1021,7 +1021,10 @@ def decide(cfg: HouseConfig, snap: Snapshot, st: EngineState) -> Actions:
         live=snap.relay_follows_commands,
         heating_burner=snap.heating_burner,
         store_burner=snap.store_burner,
+        relay_unread=snap.relay_unread,
     )
+    if st.ledger.today.unread_alert:
+        alerts.append(Reason("metering.unread", UNREAD_MESSAGE))
     # Savings (spec 5.9): the interval since the last tick belongs to the day it started
     # in, as in the ledger, so the meter takes it before the day closes. Never feeds back.
     st.savings.update(

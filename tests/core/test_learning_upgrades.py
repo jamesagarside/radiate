@@ -41,6 +41,12 @@ FIXTURES = Path(__file__).parent / "fixtures"
 V1_FIXTURES = ("engine_v1.json", "engine_v1_before_metering.json")
 
 
+FROM_V2 = (
+    "saved state brought forward from format 2 to 3: learning is kept, and today's burner "
+    "starts are counted from now on"
+)
+
+
 def fixture(name):
     return json.loads((FIXTURES / name).read_text())
 
@@ -84,7 +90,8 @@ def test_version_1_saves_load_with_their_models(name):
     assert data == original  # the saved data itself is never changed
     assert problems == [
         "saved state brought forward from format 1 to 2: models learned before Radiate "
-        "recorded how are trusted less"
+        "recorded how are trusted less",
+        FROM_V2,
     ]
     for rid, raw in data["rooms"].items():
         est = st.rooms[rid].est
@@ -99,6 +106,28 @@ def test_version_1_saves_load_with_their_models(name):
         learned = st.rooms[rid].learned
         assert learned.learner == 1 and learned.updates == {UNKNOWN: raw["est"]["samples"]}
     assert st.boiler.state.value == data["boiler"]["state"]
+
+
+def test_version_2_saves_load_with_everything_kept():
+    # Written by Radiate 1.2.0: the models are as trusted as they were, and the day goes on.
+    cfg = house_config()
+    data = fixture("engine_v2.json")
+    original = copy.deepcopy(data)
+    st, problems = load_state(cfg, data, now=10.0, elapsed_s=60.0)
+    assert data == original and problems == [FROM_V2]
+    for rid, raw in data["rooms"].items():
+        rs = st.rooms[rid]
+        assert rs.est.theta == raw["est"]["theta"] and rs.est.p == raw["est"]["p"]
+        assert rs.learned.to_dict() == raw["learned"]
+        assert rs.lag_samples == raw["lag_samples"]
+    day, saved = st.ledger.today, data["accounting"]
+    assert saved["burner_s"] > 0 and saved["history"]
+    for name in ("day", "burner_s", "relay_s", "firing_s", "burner_starts", "store_starts"):
+        assert getattr(day, name) == saved[name]
+    assert st.ledger.history == saved["history"]  # closed days without the new figures
+    assert day.lit == st.ledger.lit_recent == [] and day.relay_unread_s == 0.0
+    tick(st, cfg, 1, burner=False)
+    assert load_state(cfg, dump_state(st, 60.0), now=0.0)[1] == []
 
 
 @pytest.mark.parametrize("name", V1_FIXTURES)

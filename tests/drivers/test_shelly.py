@@ -1,4 +1,6 @@
+import dataclasses
 import hashlib
+import json
 from pathlib import Path
 
 import aiohttp
@@ -298,3 +300,134 @@ async def test_password_problem_is_named(shelly):
         await b.refresh()
         assert b.auth_problem == problem
         assert b.reachable is (problem is None)
+
+
+# --- metering that can't be trusted, and restarts (spec 5.6) -------------------------
+
+
+def channels(fake, heating, store):
+    """Both channels on, reading these watts (None: the Shelly reports no power)."""
+    for i, watts in enumerate((heating, store)):
+        fake.switches[i] = {"output": True, **({} if watts is None else {"apower": watts})}
+
+
+def reading(meter, watts, minutes=1, output=True):
+    for _ in range(minutes):
+        meter.update(SwitchStatus(output=output, apower=watts), 60.0)
+
+
+@pytest.mark.parametrize(
+    ("watts", "problem"),
+    [(84.0, None), (95.0, "level"), (110.0, "level"), (125.0, None), (181.0, None)],
+)
+def test_a_firing_level_near_the_threshold_is_marginal(watts, problem):
+    m = BurnerMeter(threshold_w=100.0, hysteresis_w=20.0)
+    reading(m, 55.0, 30)  # the pump alone says nothing about the burner
+    reading(m, watts, 4)
+    assert m.problem is None  # too few readings to judge
+    reading(m, watts, 6)
+    assert m.problem == problem
+
+
+def test_a_channel_that_never_fires_is_marginal_after_24_hours_on():
+    m = BurnerMeter()
+    reading(m, 0.0, 3000, output=False)  # time with the relay off doesn't count
+    reading(m, 4.0, 1439)
+    assert m.problem is None
+    reading(m, 4.0)
+    assert m.problem == "no_firing"
+    reading(m, 180.0)
+    assert m.problem is None and m.proven
+
+
+def test_a_proof_lapses_after_24_hours_on_without_firing():
+    m = BurnerMeter()
+    reading(m, 180.0)
+    reading(m, 55.0, 1439)
+    assert m.proven and m.firing is False and m.problem is None
+    assert m.update(SwitchStatus(output=True, apower=55.0), 60.0) is None  # unknown again
+    assert not m.proven and m.problem is None  # not reported while it was proven
+    reading(m, 55.0, 1440)
+    assert m.problem == "no_firing"  # unproven for 24 hours of its own
+    reading(m, 180.0)
+    assert m.proven and m.firing and m.problem is None
+
+
+def test_a_satisfied_store_is_not_reported_while_its_metering_is_proven():
+    m = BurnerMeter()
+    reading(m, 125.0, 10)
+    reading(m, 0.0, 1439)  # the store relay on, and the store hot
+    assert m.proven and m.problem is None
+
+
+def test_only_a_channel_that_is_on_can_lose_its_reading():
+    m = BurnerMeter()
+    reading(m, 180.0)
+    reading(m, None, output=False)
+    assert not m.lost
+    reading(m, None)
+    assert m.lost
+
+
+def test_one_reading_after_a_long_gap_adds_little_relay_time():
+    m = BurnerMeter()
+    m.update(SwitchStatus(output=True, apower=4.0), 30 * 3600.0)
+    assert m.quiet_s == 300.0 and m.problem is None
+
+
+async def test_meter_proof_survives_a_restart_for_the_same_relay_only(shelly):
+    channels(shelly, 181.0, 4.0)
+    b = boiler(shelly)
+    await b.refresh()
+    assert b.heating_burner is True and b.store_burner is None
+    saved = json.loads(json.dumps(b.meter_memory()))
+
+    channels(shelly, 2.0, 4.0)
+    shelly.nonce, shelly.seen_nc = "7b2c3d4e", set()  # a new sign-in gets a new nonce
+    again = boiler(shelly)
+    again.restore_meter_memory(saved)
+    await again.refresh()
+    assert again.heating_burner is False  # idle, not unknown
+    assert again.store_burner is None  # never proven
+
+    shelly.nonce, shelly.seen_nc = "8c3d4e5f", set()
+    other = boiler(shelly)
+    other.cfg = dataclasses.replace(other.cfg, burner_threshold_w=150.0)
+    other.restore_meter_memory(saved)
+    await other.refresh()
+    assert other.heating_burner is None
+
+
+@pytest.mark.parametrize("saved", [None, [], {"heating": 3}, {"heating": {"key": "x"}}])
+async def test_a_malformed_meter_memory_is_ignored(shelly, saved):
+    b = boiler(shelly)
+    b.restore_meter_memory(saved)
+    assert not any(m.proven for m in b._meters)
+
+
+async def test_marginal_store_metering_is_reported(shelly):
+    channels(shelly, 181.0, 95.0)
+    b = boiler(shelly)
+    for _ in range(6):
+        await b.refresh()
+    (problem,) = b.metering_problems()
+    assert problem.startswith("Hot water burner metering is marginal") and "95" not in problem
+    view = b.telemetry()["burner_metering"]
+    assert view["store"] == {
+        "proven": False,
+        "level_w": 95.0,
+        "threshold_w": 100.0,
+        "relay_h_without_firing": view["store"]["relay_h_without_firing"],
+        "problem": "level",
+    }
+    assert view["heating"]["proven"] is True and view["heating"]["problem"] is None
+
+
+async def test_a_proven_channel_with_no_power_reading_is_lost(shelly):
+    channels(shelly, 181.0, 0.0)
+    b = boiler(shelly)
+    await b.refresh()
+    assert not b.meter_lost
+    channels(shelly, None, None)
+    await b.refresh()
+    assert b.heating_burner is None and b.meter_lost
