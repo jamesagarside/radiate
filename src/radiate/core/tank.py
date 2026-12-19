@@ -85,6 +85,7 @@ PROVISIONAL_WITHIN = 0.5
 MEASURED_STEPS = 5
 MEASURED_WITHIN = 0.2
 STILL_STEPS = 2  # no reading changed for as long as this much use takes: it's stuck
+SWITCH_STEPS = 1.9  # a fall of about two steps since a switch, before it gives a rate
 STUCK_STEPS = 1.5  # a level that then falls by more than this was behind
 ONE_OFF_UP_STEPS = 1.1  # a step between two days this far from the usual fall, if the
 ONE_OFF_DOWN_STEPS = 1.5  # days after it fall as usual, is a top-up or a loss
@@ -111,6 +112,11 @@ WEIGHTS_KEPT = 50
 OTHER_UNLEARNT_LPD = 3.0
 OTHER_UNLEARNT_SHARE = 0.5
 OTHER_SE = 3.5
+# `oil.above_rating`: the learnt draw is this much above the rating, or this share of it. A
+# leak that was there while the draw was learnt is in it, and too small to be a rise.
+ABOVE_RATING_LPD = 0.75
+ABOVE_RATING_SHARE = 0.15
+ABOVE_RATING_CLEAR = 0.5  # and it clears below this share of that
 OTHER_BASE_WEEKS = 5
 OTHER_CLOSES = 2  # day closes in a row that show a rise, before the alert
 OTHER_HELD_S = 90 * 24 * 3600  # after this long, a rise is what it usually takes
@@ -132,7 +138,9 @@ LOW_CLEAR_DAYS = 24
 DROP_ALERT_S = 3 * 24 * 3600
 DAYS_LEFT_MAX = 3 * 365  # a high figure beyond this says nothing
 DAYS_KEPT = 120
+RATE_LIMIT_LPD = 1000.0  # a saved rate beyond this is a fault in what was saved
 READINGS_MAX = 1000  # in the window: a fast sender's are thinned out evenly
+HOURS_MAX = 25.0  # in a local day, when the clocks go back
 EPOCH_DAY = 719_163  # 1 January 1970 as a day label (`date.toordinal`)
 DUMP_VERSION = 3
 JUMPS_KEPT = 10
@@ -286,6 +294,7 @@ class Tank:
     drops: list[Jump] = field(default_factory=list)  # oldest first
     jumped: bool = False  # a refill or a drop since the last day closed
     low: bool = False  # `oil.low` is up
+    above: bool = False  # `oil.above_rating` is up
     rise: Rise | None = None  # `oil.unexplained` is up
     last_use: Use | None = None  # the last measured rate, for when there is none
     changed_at: float | None = None  # when a reading last differed from the one before
@@ -753,7 +762,37 @@ class Tank:
 
     def use(self, cfg: TankConfig) -> Use:
         """How fast the tank falls (module docstring)."""
-        return self._present()._use(cfg)
+        here = self._present()
+        use = here._use(cfg)
+        return here._since_switch(use, self.resolution(cfg)) if self.weights else use
+
+    def _since_switch(self, use: Use, step: float) -> Use:
+        """`use`, once the appliances have been switched. The new rate can be so slow that a
+        step of the sensor takes weeks. A sender that doesn't flicker then shows nothing, and
+        a whole step within a day or two, so one step says only that the rate is below what
+        would have shown two. From the second step on, the fall since the switch gives the
+        rate, for as long as the last weeks alone fell by less."""
+        runs = [r for r in self._runs(step) if len(r) > 1]
+        days = sum(r[-1][0] - r[0][0] for r in runs)
+        if not days:
+            return use
+        fell = _fall(runs)
+        rate, half = max(0.0, fell) / days, len(runs) * step / days
+        ends = {"days": days, "first_day": runs[0][0][0], "last_day": runs[-1][-1][0]}
+        high = rate + half
+        if use.pending and use.high is not None:
+            high = max(high, use.high)
+        if fell < (len(runs) - 1 + SWITCH_STEPS) * step:
+            if use.carried:
+                return use
+            return Use(
+                "waiting", None, 0.0, high, drop_l=max(0.0, fell), pending=use.pending, **ends
+            )
+        short = use.rate is None or use.drop_l < SWITCH_STEPS * step
+        if short or (use.carried and half < (use.high - use.low) / 2):
+            low = max(0.0, rate - half)
+            return Use("provisional", rate, low, high, drop_l=fell, pending=use.pending, **ends)
+        return use
 
     def _use(self, cfg: TankConfig) -> Use:
         step = self.resolution(cfg)
@@ -889,6 +928,11 @@ class Tank:
                 # the line at most this slope, and says nothing about the rate.
                 need = max(need, 1.5 * step / days)
             up = now - normal > need and now - w * most > _margin(w * most)
+            if w <= SWITCHED and up:
+                # With everything off it has to be more than the sensor's step can make of it.
+                seen = [p for r in runs if len(p := [q for q in r if q[0] >= split]) > 1]
+                span = sum(p[-1][0] - p[0][0] for p in seen)
+                up = (_fall(seen) - len(seen) * step) / span > _mean(burned) * lph
             found = Other(now, usual, w * most, up)
             if found.up:
                 break
@@ -1093,6 +1137,8 @@ class Tank:
                 else None,
                 "other_most_litres_per_day": _r(max(0.0, other.most)) if other else None,
                 "other_up": other.up if other else None,
+                # What the appliances are rated to take with every one on.
+                "other_rated_litres_per_day": _r(cfg.rated_lpd),
             },
             "mismatch": self._mismatch(cfg, use, boiler, len(same), lph),
             "burn_rate": {
@@ -1190,7 +1236,7 @@ class Tank:
                     ),
                 )
             )
-        text = _rise_text(view, self._risen(view, now))
+        text = _rise_text(view, self._risen(view, now)) or self._above_rating(view)
         if text is not None:
             found.append(Reason(*text))
         text = _mismatch_text(view)
@@ -1230,6 +1276,27 @@ class Tank:
             self.rise = None
         return self.rise
 
+    def _above_rating(self, view: dict[str, Any]) -> tuple[str, str] | None:
+        """(code, message) when what the appliances were learnt to take is more than their
+        rating. With the rating too high, a small leak from the start is learnt as theirs."""
+        shares = view["shares"]
+        rated, usual = shares["other_rated_litres_per_day"], self.draw and self.draw.usual
+        was, self.above = self.above, False
+        if not rated or not usual or self.weight <= SWITCHED:
+            return None
+        if sum(d.level is not None for d in self.days) < MEASURE_DAYS:
+            return None  # learnt from too few weeks to hold against the maker's figure
+        margin = max(ABOVE_RATING_LPD, ABOVE_RATING_SHARE * rated)
+        if usual - rated <= margin * (ABOVE_RATING_CLEAR if was else 1.0):
+            return None
+        self.above = True
+        return (
+            "oil.above_rating",
+            f"About {usual:.1f} L a day seems to go to the {_lower(shares['other_name'])}, more "
+            f"than the rated {rated:.1f} L. If the rating is right, check the tank and its pipes "
+            "for a leak. If not, change it in Settings",
+        )
+
     def _began(self, step: float) -> int:
         """The first day of a rise: where the fall got steeper, or the first day since the
         appliances were switched when it was as steep from the start."""
@@ -1262,6 +1329,7 @@ class Tank:
             "drops": [[r.at, r.before, r.after, r.day, r.moved] for r in self.drops],
             "refilled": self.jumped,
             "low": self.low,
+            "above": self.above,
             "rise": [getattr(self.rise, k) for k in Rise.__slots__] if self.rise else None,
             "last_use": _dump_use(self.last_use),
             "changed_at": self.changed_at,
@@ -1285,12 +1353,12 @@ class Tank:
             days = {
                 int(d): TankDay(
                     int(d),
-                    _num(lv),
-                    _num(fh),
+                    _num(lv, None, MAX_LITRES),
+                    _num(fh, None, HOURS_MAX),
                     bool(w),
                     bool(j),
                     bool(more[0]) if more else False,
-                    _num(more[1], 1.0) if len(more) > 1 else 1.0,  # from version 3
+                    _num(more[1], 1.0, 1.0) if len(more) > 1 else 1.0,  # from version 3
                 )
                 for d, lv, fh, w, j, *more in data.get("days") or []
             }
@@ -1309,6 +1377,7 @@ class Tank:
                 drops=_jumps(data.get("drops"))[-JUMPS_KEPT:],
                 jumped=bool(data.get("refilled")),
                 low=bool(data.get("low")),
+                above=bool(data.get("above")),
                 rise=_load_rise(data.get("rise"), max(days, default=0)),
                 last_use=_load_use(data.get("last_use")),
                 changed_at=_num(data.get("changed_at")),
@@ -1316,7 +1385,7 @@ class Tank:
                 rising=tuple(int(v) for v in data["rising"]) if data.get("rising") else None,
                 draw=_load_draw(data.get("draw")),
                 weights=[
-                    (_num(a, 0.0), _num(v, 1.0))
+                    (_num(a, 0.0), _num(v, 1.0, 1.0))
                     for a, v in (data.get("weights") or [])[-WEIGHTS_KEPT:]
                 ],
             )
@@ -1341,14 +1410,15 @@ class Tank:
         return tank
 
 
-def _num(v: Any, default: float | None = None) -> float | None:
-    """A saved number, or `default` for a missing one. Raises when it isn't one."""
+def _num(v: Any, default: float | None = None, most: float | None = None) -> float | None:
+    """A saved number, or `default` for a missing one. Raises when it isn't one. With `most`
+    it is brought to between 0 and that, as what is saved can have been changed by hand."""
     if v is None:
         return default
     v = float(v)
     if not math.isfinite(v):
         raise ValueError("not a number")
-    return v
+    return v if most is None else min(max(v, 0.0), most)
 
 
 def _load_rise(saved: Any, last: int) -> Rise | None:
@@ -1357,17 +1427,19 @@ def _load_rise(saved: Any, last: int) -> Rise | None:
     if not saved:
         return None
     if len(saved) == 2:
-        at, full = (_num(v, 0.0) for v in saved)
-        return Rise(at, full, OTHER_RISE_LPD, 1.0, last)
+        at, full = saved
+        return Rise(_num(at, 0.0), _num(full, 0.0, RATE_LIMIT_LPD), OTHER_RISE_LPD, 1.0, last)
     at, full, extra, weight, day = saved
-    return Rise(*(_num(v, 0.0) for v in (at, full, extra, weight)), int(day))
+    full, extra = (_num(v, 0.0, RATE_LIMIT_LPD) for v in (full, extra))
+    return Rise(_num(at, 0.0), full, extra, _num(weight, 1.0, 1.0), int(day))
 
 
 def _load_draw(saved: Any) -> Draw | None:
     if not saved:
         return None
-    mid, low, high, usual = saved
-    return Draw(_num(mid, 0.0), _num(low, 0.0), _num(high, 0.0), _num(usual))
+    *litres, usual = saved
+    mid, low, high = (_num(v, 0.0, RATE_LIMIT_LPD) for v in litres)
+    return Draw(mid, low, high, _num(usual, None, RATE_LIMIT_LPD))
 
 
 def mean_over(changes: list[tuple[float, float]], start: float, end: float, before: float) -> float:
@@ -1421,9 +1493,7 @@ def _load_use(saved: Any) -> Use | None:
     if saved is None:
         return None
     rate, low, high, days, drop, first, last = saved
-    rate, low, high = float(rate), float(low), float(high)
-    if not all(map(math.isfinite, (rate, low, high))):
-        raise ValueError("not a number")
+    rate, low, high = (_num(float(v), 0.0, RATE_LIMIT_LPD) for v in (rate, low, high))
     return Use("provisional", rate, low, high, int(days), float(drop), int(first), int(last))
 
 
@@ -1495,6 +1565,11 @@ def _line(runs: list[Run], first: int, last: int, step: float, quick: bool = Fal
     half = max(_t95(free) * sigma / math.sqrt(sxx), floor)
     days = sum(p[-1][0] - p[0][0] for p in parts)
     return Line(rate, half, floor, sigma, sxx, days, parts[0][0][0], parts[-1][-1][0])
+
+
+def _fall(runs: list[Run]) -> float:
+    """Litres the level fell over the stretches."""
+    return sum(r[0][1] - r[-1][1] for r in runs)
 
 
 def _error(recent: Line, line: Line, sigma: float) -> float:

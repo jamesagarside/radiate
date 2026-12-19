@@ -7,9 +7,9 @@ import json
 from dataclasses import replace
 
 import pytest
-from test_tank_scenarios import COOKER, FIRST, NOZZLE, RANGE, T0, left, simulate, summary
+from test_tank_scenarios import COOKER, FIRST, NOZZLE, RANGE, STEP, T0, left, simulate, summary
 
-from radiate.core.tank import DAY_S, WEIGHTS_KEPT, Tank, TankDay
+from radiate.core.tank import DAY_S, WEIGHTS_KEPT, Draw, Tank, TankDay
 from radiate.core.types import TankConfig
 
 
@@ -51,18 +51,18 @@ def test_a_30_litre_leak_raises_the_alert_within_a_week(cfg, starts, seed):
 
 @pytest.mark.parametrize("seed", range(4))
 def test_turning_it_off_moves_days_left_to_the_boilers_own(seed):
-    run = simulate(45, seed=seed, cfg=COOKER, start=1500, off=(20.4, 99))
+    run = simulate(50, seed=seed, cfg=COOKER, start=1500, off=(20.4, 99))
     before, after = run[20].view, run[21].view
     assert before["use_rate"] == "measured"
     assert before["days_left_boiler_only"] > 2.5 * before["days_left"]
     assert after["use_rate"] == "expected"
     assert after["days_left"] == pytest.approx(after["days_left_boiler_only"], rel=0.2)
     assert after["days_left_low"] < after["days_left"] < after["days_left_high"]
-    for d in range(21, 46):
+    for d in range(21, 51):
         c = run[d]
         assert c.view["days_left"] == pytest.approx(left(c, 2.0), rel=0.45), d
         assert not c.alerts, (d, c.alerts)
-    assert run[45].view["use_rate"] == "measured"
+    assert run[50].view["use_rate"] == "measured"
 
 
 @pytest.mark.parametrize("seed", range(4))
@@ -110,6 +110,37 @@ def test_a_quiet_level_with_the_cooker_off_is_not_stale(seed):
     )
     assert not any("oil.level_stale" in c.alerts for c in run.values())
     assert not up(run)
+
+
+@pytest.mark.parametrize("seed", range(3))
+@pytest.mark.parametrize("noise", [0.0, 0.05, 0.1, 0.25])
+def test_slow_use_after_a_switch_is_not_measured_from_one_step(noise, seed):
+    """0.6 L a day with the cooker off. A quiet sender shows nothing for weeks and then a
+    whole step at once, which looks like 3 L a day for that week."""
+    run = simulate(
+        85, use=6.2, boiler=0.6, boiler_varies_h=0.05, seed=seed, cfg=COOKER, start=1500,
+        off=(25.3, 999), noise=noise,
+    )  # fmt: skip
+    at = run[26].view["level_litres"]
+    for d in range(27, 86):
+        c = run[d]
+        assert not c.alerts, (d, c.alerts)
+        if c.use["litres_per_day"] is None:
+            assert c.view["use_rate"] == "expected", d
+        else:
+            assert at - c.view["level_litres"] > 1.8 * STEP, d
+            assert c.use["low"] <= 0.6 <= c.use["high"], d
+        assert c.view["days_left"] == pytest.approx(left(c, 0.6), rel=0.6), d
+
+
+@pytest.mark.parametrize("noise", [0.05, 0.25])
+@pytest.mark.parametrize("seed", range(3))
+def test_a_leak_with_the_cooker_off_is_still_found(noise, seed):
+    run = simulate(
+        60, use=6.2, boiler=0.6, boiler_varies_h=0.05, seed=seed, cfg=COOKER, start=1500,
+        off=(25.3, 999), noise=noise, leak=lambda d: 5.0 * (d >= 40),
+    )  # fmt: skip
+    assert up(run) and 41 < up(run)[0] <= 50
 
 
 def test_days_left_do_not_count_down_when_nothing_burns_oil():
@@ -169,6 +200,49 @@ def test_a_rating_too_high_does_not_hide_a_leak(seed):
     assert up(run) and 45 < up(run)[0] <= 62
 
 
+def above(run) -> list[int]:
+    return [d for d, c in run.items() if "oil.above_rating" in c.alerts]
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_an_early_leak_learned_as_the_usual_draw_is_told_against_the_rating(seed):
+    """Rated 7.3 for a true 5.6, with a leak of 3 L a day from day 10. The 8.6 it learns is
+    too close to the rating to be a rise, but it is above it."""
+    run = simulate(60, seed=seed, cfg=rated(7.3), start=2500, leak=lambda d: 3.0 * (d >= 10))
+    days = above(run)
+    assert up(run) or days
+    if not up(run):
+        assert days[0] <= 50 and days == list(range(days[0], 61))
+        text = run[days[0]].alerts["oil.above_rating"]
+        assert "seems to go to the range cooker, more than the rated 7.3 L" in text
+        assert "for a leak" in text
+
+
+def test_the_rating_alert_does_not_come_and_go():
+    """It comes at 1.1 L above a rating of 7.3 and goes at half that, over a restart too."""
+    tank = Tank(days=[TankDay(d, 2000.0 - d, 2.0, True) for d in range(30)])
+    view = {"shares": {"other_rated_litres_per_day": 7.3, "other_name": "Range cooker"}}
+
+    def told(usual: float) -> bool:
+        tank.draw = Draw(usual, usual - 1, usual + 1, usual)
+        return tank._above_rating(view) is not None
+
+    assert [told(x) for x in (8.2, 8.5, 8.2)] == [False, True, True]
+    tank = Tank.restore(json.loads(json.dumps(tank.dump())))
+    assert [told(x) for x in (8.0, 7.7, 8.2)] == [True, False, False]
+
+
+@pytest.mark.parametrize("seed", range(4))
+@pytest.mark.parametrize("litres", [5.6, 7.3])
+def test_a_draw_within_its_rating_says_nothing(litres, seed):
+    assert not above(simulate(80, seed=seed, cfg=rated(litres), start=2500, varies=1.0))
+
+
+def test_nothing_is_said_about_the_rating_while_oil_is_unexplained():
+    run = simulate(90, cfg=rated(5.6), start=3500, leak=lambda d: 5.0 * (d >= 45))
+    assert up(run) and not set(up(run)) & set(above(run))
+
+
 def test_low_oil_is_worded_for_a_step_that_may_be_a_one_off():
     run = simulate(26, start=700, cfg=COOKER, added=(20.4, -120), seed=1)
     soft = [c for c in run.values() if "oil.low" in c.alerts and c.use["step_pending"]]
@@ -198,3 +272,32 @@ def test_the_switches_and_the_draw_survive_a_restart():
     assert again == tank
     again = Tank.restore({**tank.dump(), "weights": [[float(i), i % 2] for i in range(9999)]})
     assert len(again.weights) == WEIGHTS_KEPT
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "field", "most"),
+    [
+        ("weights", [[T0, 1e300]], "weights", 1.0),
+        ("weights", [[T0, -4]], "weights", 1.0),
+        ("rise", [T0, -5.0, -9.0, 7.0, FIRST], "rise", 1000.0),
+        ("rise", [T0, 1e300, 1e300, 1.0, FIRST], "rise", 1000.0),
+        ("draw", [-5.0, 1e200, 1e200, -1.0], "draw", 1000.0),
+        ("last_use", [1e200, -5, 1e200, 9, 50, FIRST, FIRST + 9], "last_use", 1000.0),
+    ],
+)
+def test_a_saved_figure_out_of_range_is_brought_into_it(key, value, field, most):
+    tank = Tank(days=[TankDay(FIRST + i, 900 - 7.6 * i, 1.2, True) for i in range(20)])
+    again = Tank.restore({**tank.dump(), key: value})
+    found = getattr(again, field)
+    if field == "weights":
+        numbers = [w for _, w in found]
+    elif field == "rise":
+        numbers = [found.full, found.extra, found.weight]
+    else:
+        numbers = [
+            v
+            for k in ("mid", "low", "high", "usual", "rate")
+            if (v := getattr(found, k, None)) is not None
+        ]
+    assert numbers and all(0 <= v <= most for v in numbers)
+    assert again.days == tank.days
