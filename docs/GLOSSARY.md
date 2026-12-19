@@ -375,15 +375,15 @@ Whether the relay, or the burner, shows when the radiators get heat. Not when th
 Code: `heat_known` in `decide`, gate `heat_unknown`.
 
 **Burner firing**:
-The burner running, as a relay channel's power reading shows it: at or above the burner threshold (100 W by default), stopped below it less the hysteresis (20 W). Trusted on a channel only once it has read at or above the threshold (the channel is then proven, across restarts too). Unknown (None) without metering.
+The burner running, as a relay channel's power reading shows it: at or above the burner threshold (100 W by default), stopped below it less the hysteresis (20 W). Trusted on a channel only once it has read at or above the threshold (the channel is then proven, across restarts too, until it has been on for 24 hours without a firing reading). Unknown (None) without metering.
 Code: `Snapshot.heating_burner`, `Snapshot.store_burner`, `BurnerMeter` in `radiate.drivers.shelly`, config keys `shelly.burner_metering`, `shelly.burner_threshold_w`, `shelly.burner_hysteresis_w`, API `boiler.burner`, `store.burner`, telemetry `heating_burner`, `store_burner`.
 
 **Marginal metering**:
-A relay channel whose power reading can't be relied on to show the burner firing: its firing level is within 15 % of the burner threshold, or it has had 24 hours of relay-on time without a firing reading.
+A relay channel whose power reading can't be relied on to show the burner firing: its firing level is within 15 % of the burner threshold, or it is unproven after 24 hours of relay-on time.
 Code: `BurnerMeter.problem`, alert `metering.marginal`, telemetry `burner_metering`.
 
 **Unread time**:
-Time in the day when the boiler relay was configured but couldn't be read, or a proven channel gave no power reading. Different from unseen time, when Radiate itself wasn't running a tick. Both count towards a partial day.
+Time in the day when the boiler relay was configured but couldn't be read, or a proven channel that was on gave no power reading, and no burner time was counted. A lost power reading with the heating relay on counts as relay time instead (litres basis). Different from unseen time, when Radiate itself wasn't running a tick. Both count towards a partial day.
 Code: `Snapshot.relay_unread`, `DayTotals.relay_unread_s`, API `accounting.{today,yesterday}.{relay_unread_s,unseen_s}`, alert `metering.unread`.
 
 **Relay read**:
@@ -648,7 +648,12 @@ _Avoid_: burner start for this.
 
 **Burner start**:
 The burner itself lighting. The boiler's own thermostat can cycle the burner several times within one relay start. With burner metering Radiate counts them per day; the boiler guard never acts on them. The simulator counts them as "physical burner starts".
-Code: `DayTotals.burner_starts`, `DayTotals.store_starts`, `DayTotals.lit` (either circuit), API `accounting.{today,yesterday}.burner.{heating_starts,store_starts,starts,max_starts_in_hour,starts_per_relay_hour}`, `boiler.burner_starts_last_hour`, suggestion `boiler.burner_cycling`.
+Code: `DayTotals.burner_starts`, `DayTotals.store_starts`, `DayTotals.lit` (either circuit), API `accounting.{today,yesterday}.burner.{heating_starts,store_starts,starts,max_starts_in_hour}`, `boiler.burner_starts_last_hour`.
+
+**Relight**:
+A heating burner start inside a call, after the first: the boiler's own thermostat stopped the burner and lit it again. Counted as the day's heating burner starts less its relay starts.
+Code: API `accounting.{today,yesterday}.burner.{relights,relights_per_relay_hour}`, suggestion `boiler.burner_cycling`.
+_Avoid_: cycling on its own; short-cycling, which is about the relay.
 
 **Burner hours**:
 A day's heating burner time: metered firing time where the burner is metered, relay time otherwise (never in a dry run), as the day's litres basis says. Relay hours are reported beside them.
