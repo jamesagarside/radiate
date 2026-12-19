@@ -48,37 +48,47 @@ def simulate(
     start: float = 1000.0,
     seed: int = 0,
     cfg: TankConfig | None = None,
-    added: tuple[float, float] | None = None,  # (day, litres)
+    added: tuple[float, float] | list[tuple[float, float]] = (),  # (day, litres)
     outage: tuple[float, float] | None = None,  # (from day, to day)
     wrong: tuple[float, float, float] | None = None,  # (from day, to day, litres shown)
     first: float = 0.0,  # the day of the first reading
     varies: float = 0.0,  # standard deviation of the other use, litres a day
     boiler_varies_h: float = 0.35,
     nozzle: float | None = NOZZLE,
+    noise: float = 0.25,  # of the sender, in steps
+    frozen: tuple[float, float] | None = None,  # (from day, to day): it repeats one level
+    upgraded: float | None = None,  # the day 1.2's saved state was restored
 ) -> dict[int, Closed]:
     """Days from 1, as they close. The sender reads every half hour to a whole centimetre,
-    and Home Assistant repeats it every 15 minutes."""
+    and Home Assistant repeats it every 15 minutes, for 21 days at the most."""
     rng = random.Random(seed)
     cfg = cfg or TankConfig()
     tank, history, out, litres, shown = Tank(), [], {}, start, None
     phase = rng.random() * STEP
+    changes = [added] if isinstance(added, tuple) and added else list(added)
+    midnights: list[float] = []  # what 1.2 saved as each day's level
     for d in range(days):
         hours = max(0.0, rng.gauss(boiler / NOZZLE, boiler_varies_h)) if boiler else 0.0
         other = (use(d) if callable(use) else use) - boiler + rng.gauss(0, varies)
         for q in range(96):
             x, t = d + q / 96, T0 + (d + q / 96) * DAY
             litres = max(0.0, litres - max(0.0, hours * NOZZLE + other) / 96)
-            if added and x <= added[0] < x + 1 / 96:
-                litres += added[1]
+            litres += sum(v for at, v in changes if x <= at < x + 1 / 96)
             if x < first or (outage and outage[0] <= x < outage[1]):
                 shown = None
                 continue
-            if q % 2 == 0 or shown is None:
-                shown = round((litres + phase) / STEP + rng.gauss(0, 0.25)) * STEP - phase
+            if upgraded is not None and x <= upgraded < x + 1 / 96:
+                tank = Tank.restore(saved_by_1_2(tank, midnights))
+            stuck = frozen and frozen[0] <= x < frozen[1] and shown is not None
+            if stuck and x - frozen[0] > 21:
+                continue
+            if (q % 2 == 0 and not stuck) or shown is None:
+                shown = round((litres + phase) / STEP + rng.gauss(0, noise)) * STEP - phase
                 if wrong and wrong[0] <= x < wrong[1]:
                     shown = wrong[2]
             tank.report(max(0.0, shown), t, t, "sensor.oil", cfg)
         now = T0 + (d + 1) * DAY
+        midnights.append(shown if shown is not None else litres)
         s = summary(FIRST + d, hours)
         history = [*history, s][-7:]
         tank.close_day(s, now, cfg)
@@ -86,6 +96,19 @@ def simulate(
         alerts = {a.code: a.message for a in tank.alerts(view, now)}
         out[d + 1] = Closed(litres, json.loads(json.dumps(view)), alerts)
     return out
+
+
+def saved_by_1_2(tank: Tank, levels: list[float]) -> dict:
+    return {
+        "readings": [list(v) for v in tank.readings],
+        "source": tank.source,
+        "first_at": tank.first_at,
+        "days": [
+            [d.day, v, d.firing_h, d.whole, d.jump] for d, v in zip(tank.days, levels, strict=True)
+        ],
+        "refills": [[j.at, j.before, j.after] for j in tank.refills],
+        "refilled": tank.jumped,
+    }
 
 
 def left(c: Closed, rate: float) -> float:
@@ -207,12 +230,13 @@ def test_days_left_count_down_without_readings_and_the_householder_is_told():
     assert "oil.low" in run[85].alerts
 
 
-def test_a_frozen_level_is_noticed_once_the_boiler_should_have_moved_it():
-    run = simulate(40, boiler=3.0, wrong=(20.0, 99, 846.0))
+@pytest.mark.parametrize("seed", range(3))
+def test_a_level_stuck_from_the_start_is_noticed_once_the_boiler_should_have_moved_it(seed):
+    run = simulate(20, boiler=3.0, wrong=(0.0, 99, 846.0), seed=seed)
     late = [
         d for d, c in run.items() if "by much less" in c.alerts.get("oil.accounting_mismatch", "")
     ]
-    assert late and 24 <= late[0] <= 32
+    assert late and late[0] <= 12
 
 
 # --- a rate that changes ----------------------------------------------------------------
@@ -296,7 +320,7 @@ def test_restore_coerces_numbers_sorts_days_and_refuses_the_rest():
     tank = tank_at(FIRST, FIRST + 1, FIRST + 2, FIRST + 3)
     good = json.loads(json.dumps(tank.dump()))
     text = {**good, "level": str(good["level"]), "first_at": str(good["first_at"])}
-    text["days"] = [[d, str(lv), str(h), w, j] for d, lv, h, w, j in reversed(good["days"])]
+    text["days"] = [[d, str(lv), str(h), *rest] for d, lv, h, *rest in reversed(good["days"])]
     again = Tank.restore(text)
     assert again == tank
     again.alerts(again.view(T0 + 4 * DAY, [], NOZZLE, str), T0 + 4 * DAY)
@@ -307,14 +331,172 @@ def test_restore_coerces_numbers_sorts_days_and_refuses_the_rest():
         assert Tank.restore({**good, **bad}) == Tank()
 
 
-def test_day_levels_saved_by_1_2_are_not_fitted():
+def test_day_levels_saved_by_1_2_only_seed_the_first_rate():
     """1.2 saved a median at midnight, up to a sensor step out. These are a house's, at a
-    true 7.6 L a day: they fit 5.6."""
+    true 7.6 L a day."""
     levels = [1034, 1034, 1034, 1034, 1012, 1012, 1012, 1012, 989, 989, 989]
     days = [[FIRST + i, v, 1.2, True, False] for i, v in enumerate(levels)]
     now = T0 + 11 * DAY
     saved = {"readings": [[now - i * H, 967.0] for i in (3, 2, 1)], "first_at": T0, "days": days}
     tank = Tank.restore(saved)
-    view = tank.view(now, [summary(1, 1.2)], NOZZLE, str)
-    assert view["measured_use"]["litres_per_day"] is None
+    use = tank.view(now, [summary(1, 1.2)], NOZZLE, str)["measured_use"]
+    assert use["status"] == "provisional" and use["carried"] is True
+    assert use["low"] < 7.6 < use["high"]
     assert tank.days[0] == TankDay(FIRST, None, 1.2, True)  # the hours are good
+    short = [1056, 1034, 1034, 1012, 1023, 1012]  # another week of it: under two steps
+    days = [[FIRST + i, v, 1.2, True, False] for i, v in enumerate(short)]
+    use = Tank.restore({**saved, "days": days}).view(now, [], NOZZLE, str)["measured_use"]
+    assert use["low"] < 7.6 < use["high"]
+    days = [[FIRST + i, 1034, 1.2, True, False] for i in range(4)]
+    few = Tank.restore({**saved, "days": days})
+    assert few.view(now, [], NOZZLE, str)["measured_use"]["litres_per_day"] is None
+
+
+# --- no figure from the boiler alone when something else burns oil too ----------------------
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_with_another_appliance_the_boilers_rate_only_gives_the_high_figure(seed):
+    run = simulate(7, cfg=COOKER, seed=seed)
+    for d in (1, 2, 3):
+        v = run[d].view
+        assert v["days_left"] is None and v["days_left_low"] is None
+        assert v["use_rate"] is None and v["use_litres_per_day"] is None
+        assert v["days_left_high"] >= left(run[d], 2.6)
+    assert run[7].view["use_rate"] == "measured"
+    assert simulate(2)[2].view["use_rate"] == "nozzle"  # none named: the boiler's rate
+
+
+def test_the_high_figure_alone_can_say_that_oil_is_low():
+    low = simulate(2, cfg=COOKER, start=30)[2]
+    assert low.view["days_left"] is None and low.view["days_left_high"] < 21
+    assert "at most" in low.alerts["oil.low"]
+    assert "oil.low" not in simulate(2, cfg=COOKER, start=900)[2].alerts
+
+
+@pytest.mark.parametrize("seed", range(6))
+@pytest.mark.parametrize("cfg", [TankConfig(), COOKER])
+def test_an_upgrade_from_1_2_keeps_a_rate(seed, cfg):
+    run = simulate(26, cfg=cfg, seed=seed, upgraded=11.5)
+    for d in range(12, 27):
+        c = run[d]
+        assert c.view["use_rate"] == "measured"
+        assert c.view["days_left"] == pytest.approx(left(c, 7.6), rel=0.4), d
+        assert c.view["days_left_low"] <= left(c, 7.6) + 2
+        assert (c.view["days_left_high"] or 1e9) >= left(c, 7.6) - 2
+    assert run[12].use["status"] == "provisional"
+    assert run[26].use["status"] == "measured" and run[26].use["carried"] is False
+
+
+def test_an_upgrade_keeps_the_low_oil_alert():
+    run = simulate(15, start=230, cfg=COOKER, upgraded=11.5)
+    assert all("oil.low" in run[d].alerts for d in range(12, 16))
+
+
+# --- a sender that repeats one level -------------------------------------------------------
+
+
+@pytest.mark.parametrize("seed", range(6))
+@pytest.mark.parametrize("boiler", [2.0, 0.6])
+def test_a_frozen_sender_that_stays_available_goes_stale_in_days(seed, boiler):
+    run = simulate(46, start=345, cfg=COOKER, seed=seed, boiler=boiler, frozen=(20.0, 99))
+    stale = [d for d, c in run.items() if "oil.level_stale" in c.alerts]
+    assert stale and 25 <= stale[0] <= 29 and stale == list(range(stale[0], 47))
+    assert "hasn't changed" in run[stale[0]].alerts["oil.level_stale"]
+    for d in range(20, 47):
+        c = run[d]
+        assert c.use["litres_per_day"] >= 6.8, d  # standing still isn't slow use
+        if d >= stale[0]:
+            assert c.view["stale"] is True
+            assert c.view["days_left"] <= left(c, 7.6) + 4, d
+    low = [d for d, c in run.items() if "oil.low" in c.alerts]
+    assert low and low[0] <= 29
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_a_frozen_sender_that_comes_back_carries_on(seed):
+    run = simulate(45, start=1500, cfg=COOKER, seed=seed, frozen=(20.0, 34.0))
+    assert run[33].view["stale"] is True
+    for d in range(35, 46):
+        assert run[d].view["drops"] == []
+        assert run[d].view["days_left"] == pytest.approx(left(run[d], 7.6), rel=0.12), d
+    assert "oil.level_stale" not in run[36].alerts
+
+
+@pytest.mark.parametrize("noise", [0.0, 0.25])
+@pytest.mark.parametrize(("use", "boiler"), [(7.6, 2.0), (2.0, 0.6), (20.0, 12.0)])
+def test_a_level_between_two_steps_is_not_frozen(noise, use, boiler):
+    for seed in range(3):
+        run = simulate(60, use, boiler, start=2400, cfg=COOKER, seed=seed, noise=noise)
+        assert not any("oil.level_stale" in c.alerts for c in run.values())
+        assert run[60].use["litres_per_day"] == pytest.approx(use, rel=0.15)
+
+
+def test_use_that_falls_is_still_learned_from_a_sender_without_flicker():
+    """Each step takes 11 days at the new rate, longer than two took at the old one."""
+    run = simulate(90, lambda d: 8.0 if d < 25 else 2.0, 0.6, start=2400, noise=0.0)
+    assert run[90].use["litres_per_day"] == pytest.approx(2, abs=0.6)
+
+
+# --- one-off changes too small to be a refill or a drop --------------------------------------
+
+
+@pytest.mark.parametrize("seed", range(6))
+@pytest.mark.parametrize("at", [20.1, 20.4, 20.9])
+@pytest.mark.parametrize("litres", [-140, -100, -50, 40, 70, 120, 190])
+def test_a_one_off_step_is_not_a_change_of_rate(litres, at, seed):
+    run = simulate(40, added=(at, litres), cfg=COOKER, seed=seed)
+    for c in run.values():
+        assert "oil.other_use_up" not in c.alerts and "oil.low" not in c.alerts
+    for d in range(22, 41):  # the level itself is a day's mean
+        c = run[d]
+        assert c.view["days_left"] == pytest.approx(left(c, 7.6), rel=0.16), d
+    assert run[40].use["status"] == "measured"
+
+
+# --- after a change of rate -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("more", [3, 30])
+def test_the_range_holds_the_new_rate_until_the_window_is_past_the_change(more):
+    held = total = 0
+    for seed in range(8):
+        run = simulate(52, lambda d: 7.6 + more * (d >= 20), start=2600, cfg=COOKER, seed=seed)
+        for d in range(32, 53):
+            total += 1
+            held += run[d].use["low"] <= 7.6 + more <= run[d].use["high"]
+    assert held >= 0.9 * total  # a 95 % range, and one run's days are much alike
+
+
+# --- a delivery and a loss within days ------------------------------------------------------
+
+
+@pytest.mark.parametrize("seed", range(4))
+@pytest.mark.parametrize("first", [600, -600])
+def test_a_delivery_and_a_loss_within_days_are_both_kept(first, seed):
+    run = simulate(30, start=1400, added=[(20.4, first), (22.4, -first)], seed=seed)
+    end = run[30].view
+    assert len(end["refills"]) == 1 and len(end["drops"]) == 1
+    assert "oil.sudden_drop" in run[23 if first > 0 else 21].alerts
+    assert run[30].use["litres_per_day"] == pytest.approx(7.5, abs=0.6)
+
+
+def test_a_rise_in_other_use_has_to_last_two_days():
+    cfg = COOKER
+    tank = Tank()
+    view = simulate(1, cfg=cfg)[1].view
+    view["shares"] |= {
+        "other_recent_litres_per_day": 9.0,
+        "other_usual_litres_per_day": 5.0,
+        "other_up": True,
+    }
+
+    def codes(day: int, up: bool = True) -> list[str]:
+        tank.days = [TankDay(day, 900.0, 1.0, True)]
+        view["shares"]["other_up"] = up
+        return [a.code for a in tank.alerts(view, T0) if a.code.endswith("use_up")]
+
+    assert codes(FIRST) == [] and codes(FIRST) == []  # the same day, however many ticks
+    assert codes(FIRST + 1, up=False) == []
+    assert codes(FIRST + 2) == []
+    assert codes(FIRST + 3) == ["oil.other_use_up"]

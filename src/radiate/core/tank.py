@@ -8,21 +8,22 @@ the odd wild reading, so:
 - The level is worked out from the last 24 hours, never one reading. Each reading stands
   until the next (for a day at most), so a level the tank held for 17 hours counts for 17
   hours however few readings said so. The level is the time-weighted mean of the readings
-  near the time-weighted median. With no new readings the last level is kept and marked
-  stale, and days left count down at the measured rate.
+  near the time-weighted median. With no new readings, or none that differ for longer
+  than the use allows, the last level is kept and marked stale, and days left count down
+  at the measured rate.
 - A refill, or a sudden drop, is readings that all stand well away from the level, agree
   with each other and hold for `JUMP_HOLD_S`. A repeat of a reading counts as a reading,
   so a wild one can come several times, but not for hours. One that goes back to where it
-  was within `UNDO_S` was the sensor, and is undone. Oil used while there were no readings
-  is not a sudden drop.
+  was within `UNDO_S`, and never moved in between, was the sensor, and is undone. Oil used
+  while there were no readings is not a sudden drop.
 - Measured use is the slope of the daily levels (Theil-Sen, which resists odd days),
-  whatever burned the oil and whether or not the burner was metered. A refill or a drop
-  starts a new stretch of days, with its own starting level and the same slope, so the
-  rate outlives it. The range comes from how far the levels scatter about the line. When
-  the last week disagrees with the last four, only the days that agree with it are used,
-  the range covers both, and use is provisional. Days left come from the measured rate.
-  The boiler's metered use stands in only until there has been one, and only while the
-  tank doesn't rule it out.
+  whatever burned the oil and whether or not the burner was metered. A refill, a drop or a
+  smaller one-off step starts a new stretch of days, with its own starting level and the
+  same slope, so the rate outlives it. The range comes from how far the levels scatter
+  about the line. When the last week disagrees with the last four, the rate has changed:
+  it comes from the days since, and at first the range covers both. Days left come from
+  the measured rate. The boiler's metered use stands in only until there has been one, and
+  only while nothing else is known to burn oil: otherwise it gives the high figure alone.
 - Measured use less the boiler's metered use is what something else took: another
   appliance on the tank, or a leak. A rise above its own usual draw is reported.
 - The burn rate (litres per burner firing hour) is fitted to the daily levels against
@@ -79,12 +80,20 @@ PROVISIONAL_STEPS = 2  # this much of a fall, or a range within:
 PROVISIONAL_WITHIN = 0.5
 MEASURED_STEPS = 5
 MEASURED_WITHIN = 0.2
+STILL_STEPS = 2  # no reading changed for as long as this much use takes: it's stuck
+STUCK_STEPS = 1.5  # a level that then falls by more than this was behind
+ONE_OFF_UP_STEPS = 1.1  # a step between two days this far from the usual fall, if the
+ONE_OFF_DOWN_STEPS = 1.5  # days after it fall as usual, is a top-up or a loss
+ONE_OFF_SPREADS = 6  # and this many times what one day differs from the next
+ONE_OFF_AFTER = 0.35  # the days after may differ by this share of it
+USUAL_DAYS = 10
 FLOOR_STEPS = 0.5  # a range is at least this many sensor steps over the days measured
 
 OTHER_RECENT_DAYS = (14, 7)
 OTHER_RISE_LPD = 1.5
 OTHER_SE = 3.5
 OTHER_BASE_WEEKS = 5
+OTHER_CLOSES = 2  # day closes in a row that show a rise, before the alert
 OTHER_HELD_S = 90 * 24 * 3600  # after this long, a rise is what it usually takes
 
 FIT_MIN_DAYS = 21
@@ -150,6 +159,7 @@ class TankDay:
     firing_h: float | None
     whole: bool
     jump: bool = False
+    still: bool = False  # there were readings, and none differed from the one before
 
 
 @dataclass(slots=True)
@@ -160,6 +170,7 @@ class Jump:
     before: float
     after: float
     day: int | None = None  # the first day closed after it
+    moved: bool = False  # the readings went on changing after it, as a real level's do
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,6 +190,8 @@ class Use:
     trend: str | None = None  # up or down: the last days disagree with the last 28
     usual: float | None = None  # the rate over the last 28, when they do
     carried: bool = False  # from earlier days: the latest ones can't say yet
+    since: int | None = None  # fitted from this day, when the rate changed
+    pending: bool = False  # the last day or two may be a one-off step, and are left out
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,6 +244,9 @@ class Tank:
     low: bool = False  # `oil.low` is up
     rise: tuple[float, float] | None = None  # `oil.other_use_up`: since, usual before it
     last_use: Use | None = None  # the last measured rate, for when there is none
+    changed_at: float | None = None  # when a reading last differed from the one before
+    since: int | None = None  # the day the rate last changed
+    rising: tuple[int, int] | None = None  # day closes in a row with a rise: last, count
 
     # --- readings -----------------------------------------------------------------
 
@@ -259,30 +275,63 @@ class Tank:
             self.first_at = at
         litres = float(litres)
         if self.readings:
-            change = abs(litres - self.readings[-1][1])
-            if STEP_MIN_L <= change < lim.noise:
-                self.steps = [*self.steps, change][-STEPS_KEPT:]
+            self._changed(litres - self.readings[-1][1], litres, at, lim, cfg)
+        if self.changed_at is None:
+            self.changed_at = at
         self.readings.append((at, litres))
         self._prune(now)
         if not self._off_level(now, lim):
             self._set_level(now, lim)
         return True
 
+    def _changed(
+        self, change: float, litres: float, at: float, lim: Limits, cfg: TankConfig
+    ) -> None:
+        """Note how far this reading is from the one before."""
+        if change == 0:
+            return
+        step = self.resolution(cfg)
+        if self._stuck(at, step) and abs(change) > STUCK_STEPS * step:
+            # The sender had stopped without saying so. It is as if there were no readings
+            # since the last that changed.
+            self.level_at = self.changed_at
+            self.readings.clear()
+        self.changed_at = at
+        if STEP_MIN_L <= abs(change) < lim.noise:
+            self.steps = [*self.steps, abs(change)][-STEPS_KEPT:]
+            if self.level is not None and abs(litres - self.level) < lim.noise:
+                for j in (*self.refills[-1:], *self.drops[-1:]):
+                    j.moved = True
+
+    def _stuck(self, now: float, step: float) -> bool:
+        """No reading has changed for longer than `STILL_STEPS` of use takes, at the low
+        measured rate: the sender repeats one level."""
+        if self.changed_at is None or self.last_use is None or not self.last_use.low:
+            return False
+        step = max(step, statistics.median(self.steps or [DEFAULT_RESOLUTION_L]))
+        return now - self.changed_at > STILL_STEPS * step / self.last_use.low * 86400
+
     def forget(self) -> None:
         """The entity was cleared: drop the readings and the level, keep the days and
         refills. The next entity may read differently, so its days are a new stretch."""
         self.readings.clear()
         self.steps.clear()
-        self.source = self.level = self.level_at = None
+        self.source = self.level = self.level_at = self.changed_at = None
         self.jumped = True
         self.low = False
 
-    def stale(self, now: float) -> bool:
+    def stale(self, now: float, cfg: TankConfig | None = None) -> bool:
+        return self._silent(now) or self._stuck(now, self.resolution(cfg or TankConfig()))
+
+    def _silent(self, now: float) -> bool:
         return self.level_at is None or now - self.level_at > STALE_S
 
     def resolution(self, cfg: TankConfig) -> float:
-        """The sensor's step: configured, or the smallest recent change in its readings."""
-        return cfg.resolution_l or min(self.steps, default=DEFAULT_RESOLUTION_L)
+        """The sensor's step: configured, or the smallest recent change in its readings, but
+        for the odd one."""
+        if cfg.resolution_l or not self.steps:
+            return cfg.resolution_l or DEFAULT_RESOLUTION_L
+        return sorted(self.steps)[len(self.steps) // 10]
 
     def _prune(self, now: float) -> None:
         """Keep the window, and the reading that still stood when it began."""
@@ -337,7 +386,7 @@ class Tank:
             if base - after - used < lim.noise:
                 return True  # what was used while there were no readings
         self.jumped = True
-        jump = Jump(at, base, after)
+        jump = Jump(at, base, after, moved=len({v for _, v in run}) > 1)
         if where > 0:
             self.refills = [*self.refills, jump][-JUMPS_KEPT:]
             self.low = False
@@ -347,10 +396,15 @@ class Tank:
         return True
 
     def _undo(self, where: int, at: float, after: float, lim: Limits) -> bool:
-        """Whether this jump takes the level back to where the last one left it. That was
-        the sensor: the last jump is forgotten, with the daily levels since."""
+        """Whether this jump takes the level back to where the last one left it, and no
+        reading changed in between. That was the sensor: the last jump is forgotten, with
+        the daily levels since. A real level goes on changing, so a delivery that is then
+        lost stays on record. So does one from a sender that often stands still anyway."""
         jumps = self.drops if where > 0 else self.refills
         if not jumps or at - jumps[-1].at > UNDO_S or abs(after - jumps[-1].before) > lim.agree:
+            return False
+        known = [d for d in self.days if d.level is not None][-USUAL_DAYS:]
+        if jumps[-1].moved or 2 * sum(d.still for d in known) > len(known):
             return False
         false = jumps.pop()
         if false.day is None:
@@ -372,15 +426,20 @@ class Tank:
         if not self._make_room(label, now):
             return
         firing_h = _firing_hours(summary)
-        seen = not self.stale(now) and self._covered(now) >= DAY_COVERED_S
+        seen = not self._silent(now) and self._covered(now) >= DAY_COVERED_S
         day = TankDay(
-            label, self.level if seen else None, firing_h, firing_h is not None, self.jumped
+            label,
+            self.level if seen else None,
+            firing_h,
+            firing_h is not None,
+            self.jumped,
+            seen and self.changed_at is not None and now - self.changed_at >= WINDOW_S,
         )
         if self.days and self.days[-1].day == label:  # closed twice: the clock was set back
             before = self.days.pop()
             day.jump = day.jump or before.jump
             if day.level is None:
-                day.level = before.level
+                day.level, day.still = before.level, before.still
             if not day.whole:
                 day.firing_h, day.whole = before.firing_h, before.whole
         self.days = [*self.days, day][-DAYS_KEPT:]
@@ -389,8 +448,9 @@ class Tank:
                 j.day = label
         self.jumped = False
         use = self.use(cfg)
-        if use.rate is not None and not use.carried:
-            self.last_use = replace(use, status="provisional", trend=None, usual=None)
+        if use.rate is not None and not use.carried and not use.pending:
+            self.last_use = replace(use, status="provisional", trend=None, usual=None, since=None)
+            self.since = use.since
 
     def _make_room(self, label: int, now: float) -> bool:
         """Keep the days in order when the clock was wrong. Returns False for a day that
@@ -402,73 +462,199 @@ class Tank:
         self.days = [d for d in self.days if d.day <= label]
         return True
 
-    def _runs(self, step: float, keep: Callable[[TankDay], bool] = lambda d: True) -> list[Run]:
+    def _runs(
+        self,
+        step: float,
+        keep: Callable[[TankDay], bool] = lambda d: True,
+        drop: set[int] | None = None,
+    ) -> list[Run]:
         """The daily levels as (day, level, cumulative firing hours at midday), in
-        stretches that one line can go through: a new one starts at a refill or a drop, at
-        a top-up too small to be a refill, and after a day that `keep` leaves out."""
+        stretches that one line can go through: a new one starts at a refill, a drop or a
+        smaller one-off step, and after a day that `keep` leaves out. The levels of `drop`
+        days, by default the last ones that may be such a step, are left out."""
         runs: list[Run] = [[]]
-        hours, topped = 0.0, self._top_ups(step)
+        levels = self._levels(step)
+        starts, mixed, pending = self._one_offs(levels, step)
+        drop = mixed | (pending if drop is None else drop)
+        hours = 0.0
         for d in self.days:
-            if d.jump or d.day in topped:
+            if d.jump or d.day in starts:
                 runs.append([])
             if not keep(d):
                 runs.append([])
                 continue
             h = d.firing_h or 0.0
-            if d.level is not None:
-                runs[-1].append((d.day, d.level, hours + h / 2))
+            if d.day in levels and d.day not in drop:
+                runs[-1].append((d.day, levels[d.day], hours + h / 2))
             hours += h
         return [r for r in runs if r]
 
-    def _top_ups(self, step: float) -> set[int]:
-        """Days whose level, and the next day's, is more than a sensor step above both days
-        before. One odd day, high or low, isn't that."""
+    def _levels(self, step: float) -> dict[int, float]:
+        """The daily levels, without those of a sender that stood still and then turned
+        out to be behind."""
         known = [d for d in self.days if d.level is not None]
+        levels = {d.day: d.level for d in known}
+        spell: list[TankDay] = []
+        for d in known:
+            if d.still and not d.jump:
+                spell.append(d)
+                continue
+            if len(spell) > 1 and (d.jump or spell[-1].level - d.level > STUCK_STEPS * step):
+                for s in spell:
+                    del levels[s.day]
+            spell = []
+        return levels
+
+    def _standing(self) -> set[int]:
+        """The last days, if no reading has changed in them."""
         found = set()
-        for i in range(1, len(known) - 1):
-            before = max(d.level for d in known[max(0, i - 2) : i])
-            if min(known[i].level, known[i + 1].level) - before > step:
-                found.add(known[i].day)
+        for d in reversed([d for d in self.days if d.level is not None]):
+            if not d.still:
+                break
+            found.add(d.day)
         return found
+
+    def _one_offs(
+        self, levels: dict[int, float], step: float
+    ) -> tuple[set[int], set[int], set[int]]:
+        """Top-ups and losses too small to be a refill or a drop. The level stands apart
+        from the usual fall between two days, and the days after it fall as the days
+        before did. When they don't, the rate has changed.
+
+        Gives the first days after one, the days one happened in, and the last day or two
+        while there are no days after them to tell."""
+        days = sorted(levels)
+        jumps = {d.day for d in self.days if d.jump}
+        n = len(days)
+
+        def broken(i: int, j: int) -> bool:
+            return any(x in jumps for x in range(days[i] + 1, days[j] + 1))
+
+        def fall(i: int, j: int) -> float:
+            return levels[days[i]] - levels[days[j]]
+
+        rates = [
+            None if broken(i, i + 1) else fall(i, i + 1) / (days[i + 1] - days[i])
+            for i in range(n - 1)
+        ]
+
+        def usual(i: int) -> tuple[float, float] | None:
+            """The usual fall a day by day `i`, and how big a step stands clear of it."""
+            near = [x for x in rates[: max(0, i)] if x is not None][-USUAL_DAYS:]
+            if len(near) < 3:
+                near = [x for x in rates[i + 2 :] if x is not None][:USUAL_DAYS]
+            if len(near) < 3:
+                return None
+            middle = statistics.median(near)
+            spread = 1.4826 * statistics.median(abs(x - middle) for x in near)
+            return middle, ONE_OFF_SPREADS * spread
+
+        def off(i: int, j: int, rate: float, least: float) -> float | None:
+            """How far the fall from day `i` to `j` is from the usual, when that's clear."""
+            x = fall(i, j) - rate * (days[j] - days[i])
+            steps = ONE_OFF_DOWN_STEPS if x > 0 else ONE_OFF_UP_STEPS
+            return x if abs(x) > max(steps * step, least) else None
+
+        found = []
+        for k in range(1, n - 2):
+            near, end = usual(k - 1), min(k + 3, n - 1)
+            while end > k + 2 and broken(k + 1, end):
+                end -= 1
+            if near is None or broken(k - 1, end):
+                continue
+            x = off(k - 1, k + 1, *near)
+            if x is None:
+                continue
+            after = fall(k + 1, end) / (days[end] - days[k + 1]) - near[0]
+            if abs(after) < ONE_OFF_AFTER * abs(x):
+                found.append((abs(x), k))
+        starts, mixed, at = set(), set(), set()
+        for _, k in sorted(found, reverse=True):
+            if not at & {k - 1, k + 1}:
+                at.add(k)
+                mixed.add(days[k])
+                starts.add(days[k + 1])
+        return starts, mixed, self._pending(days, at, broken, rates, usual, off)
+
+    @staticmethod
+    def _pending(days, at, broken, rates, usual, off) -> set[int]:
+        n = len(days)
+        for back in (2, 1):
+            i = n - 1 - back
+            if i < 1 or broken(i, n - 1) or at & {n - 3, n - 2, n - 1}:
+                continue
+            near = usual(i)
+            x = off(i, n - 1, *near) if near else None
+            before = rates[i - 1]
+            # A fall that was off the day before as well is a new rate.
+            if x is not None and (before is None or abs(before - near[0]) < abs(x) / 4):
+                return set(days[i + 1 :])
+        return set()
 
     def use(self, cfg: TankConfig) -> Use:
         """How fast the tank falls (module docstring)."""
         step = self.resolution(cfg)
-        runs = self._runs(step)
+        pending = self._one_offs(self._levels(step), step)[2]
+        use = self._measured(self._runs(step, drop=pending), step)
+        standing = self._standing()
+        if standing:
+            # A level that stands still isn't slow use until it has moved again.
+            before = self._measured(self._runs(step, drop=pending | standing), step)
+            if before.rate is not None and (use.rate is None or use.rate < before.rate):
+                use = before
+        if not pending or use.rate is None:
+            return use
+        # The figure leaves out what may be a one-off. The range doesn't.
+        all_days = self._measured(self._runs(step, drop=set()), step)
+        low, high = use.low, use.high
+        if all_days.rate is not None:
+            low, high = min(low, all_days.low), max(high, all_days.high)
+        return replace(
+            use, status="provisional", low=low, high=high, trend=None, usual=None, pending=True
+        )
+
+    def _measured(self, runs: list[Run], step: float) -> Use:
         if not runs:
             return self._carried(Use("waiting"))
         last = runs[-1][-1][0]
-        long = _line(runs, last - MEASURE_DAYS, last, step)
+        first = last - MEASURE_DAYS
+        long = _line(runs, first, last, step)
         if long is None or long.days < PROVISIONAL_DAYS:
             return self._carried(Use("waiting", days=long.days if long else 0))
-        line, trend, usual, settled = long, None, None, True
-        low, high = long.rate - long.half, long.rate + long.half
-        seen = []
-        for days in (RECENT_DAYS, 2 * RECENT_DAYS):
-            recent = _line(runs, last - days, last, step, quick=True)
-            if recent is None or recent.days < days - 2:
-                continue
-            before = _line(runs, last - MEASURE_DAYS, last - days, step)
-            sigma = min([recent.sigma, *([before.sigma] if before else [])])
-            seen.append((recent, sigma))
-        changed = next(((n, s) for n, s in seen if _differ(n, long, s)), None)
+        line, trend, usual, since = long, None, None, None
+        changed, seen = _compare(runs, long, first, last, step)
+        if changed is not None:
+            since = _bend(runs, first, last)
+        elif self.since is not None and self.since > first:
+            # The change is too far back to show against the whole window, but still in it.
+            after = _line(runs, self.since, last, step)
+            if after is not None and after.days >= RECENT_DAYS:
+                line, since = after, self.since
+                changed, seen = _compare(runs, after, since, last, step)
+                if changed is not None:
+                    long, since = after, _bend(runs, since, last)
+        low, high, settled = line.rate - line.half, line.rate + line.half, True
         if changed is not None:
             recent, sigma = changed
-            tries = (_line(runs, last - n, last, step) for n in SHORTER_DAYS)
-            fits = (w for w in tries if w is not None and not _differ(recent, w, sigma))
-            line = next(fits, recent)
+            tries = [_line(runs, last - n, last, step) for n in SHORTER_DAYS]
+            after = _line(runs, since, last, step) if since is not None else None
+            if after is not None and after.days >= RECENT_DAYS:
+                tries.insert(0, after)
+            line = next(
+                (w for w in tries if w is not None and not _differ(recent, w, sigma)), recent
+            )
             trend, usual = "up" if recent.rate > long.rate else "down", long.rate
-            for w in (line, recent):
-                low, high = min(low, w.rate - w.half), max(high, w.rate + w.half)
+            fits = (line, recent) if line is after else (long, line, recent)
+            low = min(w.rate - w.half for w in fits)
+            high = max(w.rate + w.half for w in fits)
             settled = False
         else:
             # Too small a change to report still has to be in the range.
             for recent, sigma in seen:
-                if abs(recent.rate - long.rate) > max(long.half, _error(recent, long, sigma)):
+                if abs(recent.rate - line.rate) > max(line.half, _error(recent, line, sigma)):
                     low, high, settled = min(low, recent.rate), max(high, recent.rate), False
         ends = {"days": line.days, "first_day": line.first_day, "last_day": line.last_day}
-        if trend:
-            ends |= {"trend": trend, "usual": usual}
+        ends["since"] = since
         if high <= 0:
             return self._carried(Use("waiting", **ends))  # rising: not a fall to measure
         rate, low = max(0.0, line.rate), max(0.0, low)
@@ -481,7 +667,8 @@ class Tank:
                 return replace(was, carried=True)  # new days after a gap, and less sure
         enough = drop >= MEASURED_STEPS * step and half <= PROVISIONAL_WITHIN * rate
         measured = settled and (enough or half <= MEASURED_WITHIN * rate)
-        return Use("measured" if measured else "provisional", rate, low, high, drop_l=drop, **ends)
+        status = "measured" if measured else "provisional"
+        return Use(status, rate, low, high, drop_l=drop, trend=trend, usual=usual, **ends)
 
     def _carried(self, use: Use) -> Use:
         """The last measured rate, when the latest days can't give one."""
@@ -592,15 +779,18 @@ class Tank:
         lately = _mean(recent) * lph if recent and lph else None
 
         rate, basis, days = use.rate, "measured", use.days
+        most = None  # days left at the least the house can be using
         if rate is None:
             rate, basis, days = lately, lph_basis, len(recent)
-            ruled_out = use.high is not None and not use.low <= (rate or 0.0) <= use.high
-            if not rate or ruled_out:
+            if not rate or use.high is not None and rate > use.high:
                 rate = None
+            elif cfg.other_consumer or (use.low is not None and rate < use.low):
+                rate, most = None, rate  # something else takes oil as well
         usable = None if level is None else max(0.0, level - cfg.reserve_l)
         # Without readings the tank still empties.
-        stale = self.stale(now)
-        unseen = (now - self.level_at) / 86400 if stale and self.level_at is not None else 0.0
+        stuck, stale = self._stuck(now, self.resolution(cfg)), self.stale(now, cfg)
+        seen_at = self.changed_at if stuck else self.level_at
+        unseen = (now - seen_at) / 86400 if stale and seen_at is not None else 0.0
 
         def days_at(litres_a_day: float | None, most: float = math.inf) -> int | None:
             if usable is None or not litres_a_day:
@@ -623,6 +813,8 @@ class Tank:
             "measured_at": iso(last[0]) if last else None,
             "age_s": round(now - last[0]) if last else None,
             "stale": stale,
+            # Readings arrive, but none has changed for longer than the use allows.
+            "stuck": stuck,
             "readings": len(self.readings),
             "noisy_readings": noisy,
             # When the first reading came: there is no tank history before it.
@@ -641,6 +833,9 @@ class Tank:
                 "usual_litres_per_day": _r(use.usual),
                 # From earlier days: the latest ones can't say yet.
                 "carried": use.carried,
+                # The last day or two may be a one-off top-up or loss. The rate leaves them
+                # out until the next days tell.
+                "step_pending": use.pending,
                 # Whether the boiler's metered use accounts for the trend.
                 "boiler_explains": self._boiler_explains(use, lph),
             },
@@ -650,7 +845,7 @@ class Tank:
             "use_rate": basis if rate is not None else None,
             "days_left": days_at(rate),
             "days_left_low": days_at(use.high) if measured else None,
-            "days_left_high": days_at(use.low, DAYS_LEFT_MAX) if measured else None,
+            "days_left_high": days_at(use.low if measured else most, DAYS_LEFT_MAX),
             "shares": {
                 "boiler_litres_per_day": _r(share),
                 "other_litres_per_day": _r(max(0.0, use.rate - boiler)) if compared else None,
@@ -723,10 +918,14 @@ class Tank:
     def alerts(self, view: dict[str, Any], now: float) -> list[Reason]:
         """What the householder should know, from `view`."""
         found: list[Reason] = []
-        left = view["days_left_low"]
-        if left is None:
+        left, pending = view["days_left_low"], view["measured_use"]["step_pending"]
+        if left is None or pending:  # the low figure counts what may be a one-off
             left = view["days_left"]
-        self.low = left is not None and left < (LOW_CLEAR_DAYS if self.low else LOW_DAYS)
+        if left is not None:
+            least = LOW_CLEAR_DAYS if self.low else LOW_DAYS
+            self.low = left < least or (self.low and pending)
+        elif view["days_left_high"] is not None and view["days_left_high"] < LOW_DAYS:
+            left, self.low = view["days_left_high"], True
         if self.low:
             found.append(Reason("oil.low", _low_text(view), None, {"days_left": left}))
         drop = self.drops[-1] if self.drops else None
@@ -750,6 +949,15 @@ class Tank:
                     "from the last one. Check the tank sensor and its battery",
                 )
             )
+        elif view["stuck"]:
+            found.append(
+                Reason(
+                    "oil.level_stale",
+                    "The oil tank reading hasn't changed for longer than it should at the rate "
+                    "oil is used. Days of oil left are estimated from when it last did. Check "
+                    "the tank sensor",
+                )
+            )
         text = _rise_text(view, self._risen(view, now))
         if text is not None:
             found.append(Reason(*text))
@@ -764,8 +972,14 @@ class Tank:
         become the usual."""
         shares = view["shares"]
         lately = shares["other_recent_litres_per_day"]
+        last = self.days[-1].day if self.days else 0
+        if not shares["other_up"]:
+            self.rising = None
+        elif self.rising is None or self.rising[0] != last:
+            self.rising = (last, self.rising[1] + 1 if self.rising else 1)
         if shares["other_up"] and self.rise is None:
-            self.rise = (now, shares["other_usual_litres_per_day"])
+            if self.rising[1] >= OTHER_CLOSES:
+                self.rise = (now, shares["other_usual_litres_per_day"])
         elif self.rise is not None and lately is not None and not shares["other_up"]:
             since, usual = self.rise
             over = lately - usual > max(OTHER_RISE_LPD, CHANGE_SHARE * usual)
@@ -783,13 +997,16 @@ class Tank:
             "level": self.level,
             "level_at": self.level_at,
             "steps": list(self.steps),
-            "days": [[d.day, d.level, d.firing_h, d.whole, d.jump] for d in self.days],
-            "refills": [[r.at, r.before, r.after, r.day] for r in self.refills],
-            "drops": [[r.at, r.before, r.after, r.day] for r in self.drops],
+            "days": [[d.day, d.level, d.firing_h, d.whole, d.jump, d.still] for d in self.days],
+            "refills": [[r.at, r.before, r.after, r.day, r.moved] for r in self.refills],
+            "drops": [[r.at, r.before, r.after, r.day, r.moved] for r in self.drops],
             "refilled": self.jumped,
             "low": self.low,
             "rise": list(self.rise) if self.rise else None,
             "last_use": _dump_use(self.last_use),
+            "changed_at": self.changed_at,
+            "since": self.since,
+            "rising": list(self.rising) if self.rising else None,
             "version": DUMP_VERSION,
         }
 
@@ -799,12 +1016,13 @@ class Tank:
         if not isinstance(data, dict):
             return cls()
         # 1.2 saved the median of the last readings at midnight as the day's level, which is
-        # up to a sensor step out. Its firing hours and refills are good.
+        # up to a sensor step out: enough for a first rate, but not to fit new days with. Its
+        # firing hours and refills are good.
         old = "version" not in data
         try:
             days = {
-                int(d): TankDay(int(d), None if old else _num(lv), _num(fh), bool(w), bool(j))
-                for d, lv, fh, w, j in data.get("days") or []
+                int(d): TankDay(int(d), _num(lv), _num(fh), bool(w), bool(j), any(still))
+                for d, lv, fh, w, j, *still in data.get("days") or []
             }
             source = data.get("source")
             tank = cls(
@@ -823,13 +1041,22 @@ class Tank:
                 low=bool(data.get("low")),
                 rise=tuple(_num(v, 0.0) for v in data["rise"]) if data.get("rise") else None,
                 last_use=_load_use(data.get("last_use")),
+                changed_at=_num(data.get("changed_at")),
+                since=None if data.get("since") is None else int(data["since"]),
+                rising=tuple(int(v) for v in data["rising"]) if data.get("rising") else None,
             )
-        except (TypeError, ValueError, OverflowError):
+            if old:
+                tank.last_use = _first_rate(tank.days)
+                for d in tank.days:
+                    d.level = None
+        except (TypeError, ValueError, OverflowError, LookupError):
             return cls()
         if any(d.whole and d.firing_h is None for d in tank.days):
             return cls()
         if tank.rise is not None and len(tank.rise) != 2:
             tank.rise = None
+        if tank.rising is not None and len(tank.rising) != 2:
+            tank.rising = None
         if tank.level is None and tank.readings:  # saved by 1.2 or earlier
             tank._set_level(tank.readings[-1][0], limits(TankConfig()))
         if tank.level is None or tank.level_at is None:
@@ -845,6 +1072,28 @@ def _num(v: Any, default: float | None = None) -> float | None:
     if not math.isfinite(v):
         raise ValueError("not a number")
     return v
+
+
+def _first_rate(days: list[TankDay]) -> Use | None:
+    """A rate from the daily levels 1.2 saved, with a sensor step over the days added to
+    its range. They move by whole steps, so only the refills 1.2 saw split them."""
+    step = DEFAULT_RESOLUTION_L
+    runs: list[Run] = [[]]
+    for d in days:
+        if d.jump:
+            runs.append([])
+        if d.level is not None:
+            runs[-1].append((d.day, d.level, 0.0))
+    runs = [r for r in runs if r]
+    last = runs[-1][-1][0] if runs else 0
+    line = _line(runs, last - MEASURE_DAYS, last, step)
+    if line is None or line.days < PROVISIONAL_DAYS:
+        return None
+    half, drop = line.half + line.floor / FLOOR_STEPS, line.rate * line.days
+    if drop < step:
+        return None
+    low, high = max(0.0, line.rate - half), line.rate + half
+    return Use("provisional", line.rate, low, high, line.days, drop, line.first_day, line.last_day)
 
 
 def _dump_use(use: Use | None) -> list | None:
@@ -945,6 +1194,45 @@ def _differ(recent: Line, line: Line, sigma: float) -> bool:
     return abs(recent.rate - line.rate) > least
 
 
+def _compare(
+    runs: list[Run], line: Line, first: int, last: int, step: float
+) -> tuple[tuple[Line, float] | None, list[tuple[Line, float]]]:
+    """The last week's and fortnight's slopes, each with the scatter to judge it by, and
+    the first of them that is clearly not `line`'s (over `first` to `last`)."""
+    seen = []
+    for days in (RECENT_DAYS, 2 * RECENT_DAYS):
+        recent = _line(runs, last - days, last, step, quick=True)
+        if recent is None or recent.days < days - 2 or recent.days >= line.days:
+            continue
+        before = _line(runs, first, last - days, step)
+        seen.append((recent, min([recent.sigma, *([before.sigma] if before else [])])))
+    return next(((n, s) for n, s in seen if _differ(n, line, s)), None), seen
+
+
+def _bend(runs: list[Run], first: int, last: int) -> int | None:
+    """The first whole day after the slope changed: where two slopes that meet fit best."""
+    parts = [[(x, v) for x, v, _ in r if first <= x <= last] for r in runs]
+    best: tuple[float, int] | None = None
+    for c in range(first + 2, last - 2):
+        rows = []
+        for p in parts:
+            if len(p) > 1:
+                cut = [(min(x, c), max(0, x - c), v) for x, v in p]
+                ma, mb, mv = (_mean([q[i] for q in cut]) for i in range(3))
+                rows += [(a - ma, b - mb, v - mv) for a, b, v in cut]
+        aa, bb, ab, ay, by = (
+            sum(q[i] * q[j] for q in rows) for i, j in ((0, 0), (1, 1), (0, 1), (0, 2), (1, 2))
+        )
+        det = aa * bb - ab * ab
+        if det <= 1e-9 * aa * bb:
+            continue
+        one, two = (ay * bb - by * ab) / det, (by * aa - ay * ab) / det
+        off = sum((v - one * a - two * b) ** 2 for a, b, v in rows)
+        if best is None or off < best[0]:
+            best = (off, c + 1)
+    return best[1] if best else None
+
+
 def _t95(free: int) -> float:
     """Student's t for a 95 % range."""
     return T95[free - 1] if free <= len(T95) else 1.96 + 2.6 / free
@@ -1036,7 +1324,7 @@ def _rise_text(view: dict[str, Any], usual: float | None) -> tuple[str, str] | N
             f"{what} now takes about {_about(now)} L of oil a day, up from about "
             f"{_about(usual)} L. If nothing explains that, check for a leak",
         )
-    if use["trend"] != "up" or shares["other_up"] is False or use["boiler_explains"]:
+    if use["trend"] != "up" or shares["other_up"] is not None or use["boiler_explains"]:
         return None
     boiler = shares["boiler_litres_per_day"]
     return (
@@ -1075,7 +1363,9 @@ def _mismatch_text(view: dict[str, Any]) -> str | None:
 
 def _low_text(view: dict[str, Any]) -> str:
     low, high = view["days_left_low"], view["days_left_high"]
-    if low is None:
+    if low is None and view["days_left"] is None:
+        left = "at most " + (f"{high} days left" if high is not None else "a few weeks left")
+    elif low is None:
         left = f"about {view['days_left']} days left, counting only the boiler's use"
     elif high is None or high == low:
         left = f"about {low} days left"
@@ -1116,10 +1406,12 @@ def _jump(j: Jump, iso: Callable[[float], str], change: str) -> dict[str, Any]:
 
 
 def _jumps(saved: Any) -> list[Jump]:
-    return [
-        Jump(*(_num(v, 0.0) for v in j[:3]), int(j[3]) if len(j) > 3 and j[3] is not None else None)
-        for j in saved or []
-    ]
+    found = []
+    for at, before, after, *rest in saved or []:
+        day, moved = (*rest, None, None)[:2]
+        numbers = (_num(v, 0.0) for v in (at, before, after))
+        found.append(Jump(*numbers, None if day is None else int(day), bool(moved)))
+    return found
 
 
 def _mean(values: list[float]) -> float:
