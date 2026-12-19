@@ -77,13 +77,14 @@ def integration_view(rt: Runtime) -> dict:
 
 
 def oil_parts(rt: Runtime, site: SiteConfig) -> OilParts:
-    """Which oil entities the integration has: what the house file says, and what this
-    server has seen (a tank level, a price from Home Assistant, burner metering)."""
+    """Which oil entities the integration has, from what this server has seen: a tank
+    level, a price and burner metering. Settings alone aren't a tank: the integration
+    creates the tank's entities once there are readings (`measured_since`)."""
     found = OilParts.configured(site)
     ledger = rt.state.ledger
     days = [ledger.summary(None), *ledger.history[-1:]]
     return OilParts(
-        tank=found.tank or rt.tank.first_at is not None,
+        tank=rt.tank.first_at is not None,
         priced=found.priced or rt.oil_view()["price"] is not None,
         metered=any((d.get("burner") or {}).get("metered") for d in days),
     )

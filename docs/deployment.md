@@ -360,6 +360,8 @@ There are two ways to get it:
   radiate dashboard radiate.yaml -o heating-dashboard.yaml
   ```
 
+  This reads the house file and nothing else, so it leaves out what only a running Radiate knows: the oil tank's level, days left and last refill, and burner and hot-water figures that need burner metering. If you have a tank sensor, use Settings.
+
 If Radiate isn't running yet and you only have Zigbee2MQTT, turn off **Use the Radiate integration** in Settings, or add `--no-radiate`. The dashboard then leaves out everything from the integration, and you set room temperatures on the valves directly.
 
 To add it to Home Assistant:
@@ -383,6 +385,7 @@ The dashboard has three views.
 
 - A **House** section with recent room temperatures and humidity, and the outside temperature when `house.outdoor_sensor` is set.
 - A **Boiler** section: the boiler state now and a timeline of it over the live window, so you can see when the boiler fired, the number of alerts, and burner hours and starts today. With a nozzle rating (`boiler.nozzle_lph`), oil used and heat delivered today too.
+- An **Oil tank** section, once Home Assistant has sent Radiate a tank level: the level and its history, the days left, what the boiler and each appliance use a day, the last refill, and costs if there's an oil price. Without a level, it's called **Oil** and has only the costs, and the tiles and switch of each appliance on the tank. If Radiate can't tell what entity IDs Home Assistant made from an appliance's name, such as one in Cyrillic, it leaves the appliance out and a note says so.
 - One section per room: humidity and dew point beside the room name, the temperature with a trend line, Radiate's heating control with its target temperature, **Back to schedule** to end a hold, the opening limit Radiate set for the valve, and the valve's activity (its reading against its target, with the time it was calling for heat shaded). A room with an open fire has a **Fire lit** switch. If Radiate thinks the room's valve is stuck, a **Valve may be stuck** tile appears. A room with an open fire or range cooker says so under its name. An internal-sensor room shows the valve's own reading. A bypass radiator has no heating control.
 - A **Batteries** section listing every sensor and valve.
 
@@ -392,6 +395,7 @@ The live window is 24 hours. Choose 3, 7 or 14 days in Settings, or set `--hours
 
 - **Rooms compared**: each room's average temperature and peak humidity on one chart.
 - **Boiler**: burner hours and starts over the period, oil used with a nozzle rating, and a chart of burner hours by day.
+- **Oil tank**: the tank's level by day, once Radiate has had one.
 - Per room: the lowest, average and highest temperature, a chart of all three, and the peak and average humidity.
 
 These cards read Home Assistant's long-term statistics, which it keeps after the recorder purges detailed history, so they work for periods longer than 14 days. A sensor has statistics from about an hour after it first reports.

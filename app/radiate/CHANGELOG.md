@@ -19,7 +19,7 @@
 - An alert when Radiate can't work out the oil figures. The last known level, the days left and any oil alerts stay in place until it can.
 - Tank settings: capacity, a reserve to leave out of days left, the sensor's step, the oil price, and the other appliances.
 - An **Oil** page: the level and its age, days of oil left with a range, what the boiler and each other appliance use and cost a day, today and this month, deliveries, and a chart of the last 60 days. Each figure says what it covers and whether it's measured, worked out from other figures or an estimate. An appliance's on and off switch is there too, with the days left when it's off.
-- An oil tank section in the Home Assistant dashboard that Radiate generates.
+- An oil tank section in the Home Assistant dashboard that Radiate generates, once it has had a tank level. `radiate dashboard` reads the house file only, so it can't show the level: copy the dashboard from **Settings** > **Home Assistant** instead.
 - `GET /api/v1/oil-tank/levels`: the tank's level each day, for up to 120 days.
 - Daily totals for heating plus hot water: burner hours, litres and kWh. The telemetry schema is now 1.2, and its oil consumed metrics use the totals.
 

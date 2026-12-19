@@ -118,6 +118,25 @@ def test_the_oil_parts_are_what_the_server_has_seen():
     assert oil_parts(rt, site).tank is False
 
 
+@pytest.mark.parametrize(
+    "tank",
+    [
+        TankConfig(2000),
+        TankConfig(price_per_litre=0.98),
+        TankConfig(appliances=(Appliance("oven", "Oven", rated_lpd=2.0),)),
+    ],
+)
+def test_tank_settings_without_readings_are_not_a_tank(tank):
+    """radiate-ha has no tank entities until there are readings (`measured_since`)."""
+    rt = demo_runtime()
+    rt.driver.tank = None
+    rt.cfg = dataclasses.replace(rt.cfg, tank=tank)
+    rt.tank.first_at = None
+    assert rt.describe()["oil_tank"]["measured_since"] is None
+    assert oil_parts(rt, rt.setup.site).tank is False
+    assert "sensor.radiate_oil_left" not in bridge.handle(rt, "GET", "ha/dashboard")["yaml"]
+
+
 def test_a_tank_saved_in_settings_is_on_the_dashboard():
     rt = demo_runtime()
     oven = Appliance("oven", "Outdoor oven", rated_lpd=2.0)

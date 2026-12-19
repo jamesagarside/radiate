@@ -3,6 +3,7 @@ import json
 import re
 from pathlib import Path
 
+import pytest
 import yaml
 
 from radiate.cli import main
@@ -283,6 +284,7 @@ def _with_tank(tank):
 
 
 def _tank_cards(site, oil=None):
+    oil = oil or OilParts(tank=True, priced=True)
     views = build_dashboard(site, oil=oil)["views"]
     return _room(views[ROOMS]["sections"], "Oil tank")["cards"]
 
@@ -334,15 +336,109 @@ def test_oil_tank_section_shows_the_level_days_use_costs_and_refill():
 
 
 def test_oil_tank_section_leaves_out_what_the_integration_does_not_have():
-    tiles = list(_entities(_tank_cards(_with_tank(TankConfig(2000)))))
+    seen = OilParts(tank=True)
+    tiles = list(_entities(_tank_cards(_with_tank(TankConfig(2000)), seen)))
     assert not any("cost" in e or "range_cooker" in e or "boiler_only" in e for e in tiles)
     assert "sensor.radiate_other_oil_per_day_estimate" in tiles
-    named = list(_entities(_tank_cards(_with_tank(TankConfig(2000, appliances=(COOKER,))))))
+    named = list(_entities(_tank_cards(_with_tank(TankConfig(2000, appliances=(COOKER,))), seen)))
     assert "sensor.radiate_other_oil_per_day_estimate" not in named
 
 
+# What radiate-ha only creates once there are tank readings (`has_oil_tank`).
+TANK_ONLY = {
+    "binary_sensor.radiate_oil_tank_reading_stale",
+    "sensor.radiate_oil_left",
+    "sensor.radiate_days_of_oil_left",
+    "sensor.radiate_days_of_oil_left_low_estimate",
+    "sensor.radiate_days_of_oil_left_high_estimate",
+    "sensor.radiate_oil_used_per_day_measured",
+    "sensor.radiate_boiler_oil_per_day_estimate",
+    "sensor.radiate_other_oil_per_day_estimate",
+    "sensor.radiate_last_oil_refill",
+}
+
+
+@pytest.mark.parametrize(
+    "tank",
+    [
+        TankConfig(2000),
+        TankConfig(reserve_l=100),
+        TankConfig(price_per_litre=0.98),
+        TankConfig(appliances=(COOKER,)),
+        TankConfig(2000, 100, appliances=(COOKER,), price_per_litre=0.98),
+    ],
+)
+def test_settings_alone_never_show_an_entity_that_needs_readings(tank):
+    """A house file says nothing about readings, so `radiate dashboard` leaves them out."""
+    site = _with_tank(tank)
+    shown = {e for e in _entities(build_dashboard(site)) if e.split(".")[1].startswith("radiate_")}
+    assert not shown & TANK_ONLY
+    # These come with the appliance or the price, whether or not there is a tank level.
+    assert ("switch.radiate_range_cooker" in shown) is bool(tank.appliances)
+    assert ("sensor.radiate_range_cooker_oil_per_day_estimate" in shown) is bool(tank.appliances)
+    assert ("sensor.radiate_days_of_oil_left_boiler_only_estimate" in shown) is bool(
+        tank.appliances
+    )
+    priced = tank.price_per_litre is not None
+    assert ("sensor.radiate_oil_cost_today_estimate" in shown) is priced
+    assert ("sensor.radiate_range_cooker_cost_today_estimate" in shown) is (
+        priced and bool(tank.appliances)
+    )
+    sections = build_dashboard(site)["views"][ROOMS]["sections"]
+    headings = [section["cards"][0].get("heading") for section in sections]
+    assert "Oil tank" not in headings
+    assert ("Oil" in headings) is (priced or bool(tank.appliances))
+
+
+@pytest.mark.parametrize(
+    ("name", "object_id"),
+    [
+        # As Home Assistant's slugify (python-slugify with text-unidecode) gives them.
+        ("\u00d6fen", "ofen"),
+        ("Mum's cooker", "mum_s_cooker"),
+        ("Mum\u2019s cooker", "mums_cooker"),
+        ("\u201cBig\u201d cooker", "big_cooker"),
+        ("A & B", "a_b"),
+    ],
+)
+def test_appliance_names_home_assistant_spells_as_radiate_does(name, object_id):
+    oven = Appliance("oven", name, rated_lpd=2.0)
+    assert appliance_entity("switch", "appliance", oven) == f"switch.radiate_{object_id}"
+    cards = _tank_cards(_with_tank(TankConfig(appliances=(oven,))))
+    assert f"switch.radiate_{object_id}" in set(_entities(cards))
+    assert not [c for c in cards if c["type"] == "markdown"]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "\u041f\u0435\u0447\u044c",
+        "Oven \u041f\u0435\u0447\u044c",
+        "K\u00f8kken",
+        "Stra\u00dfe",
+        "\u7089",
+        "Oven 2\u00bd",
+        "A\u2013B",
+    ],
+)
+def test_an_appliance_whose_entity_ids_radiate_cannot_know_is_left_out_with_a_note(name):
+    oven = Appliance("oven", name, rated_lpd=2.0)
+    tank = TankConfig(appliances=(COOKER, oven))
+    cards = _tank_cards(_with_tank(tank))
+    shown = set(_entities(cards))
+    allowed = {radiate_entity(*key) for key in RADIATE_NAMES}
+    allowed |= {appliance_entity(*key, COOKER) for key in APPLIANCE_NAMES}
+    assert shown <= allowed
+    (note,) = [c for c in cards if c["type"] == "markdown"]
+    assert note["content"].startswith("1 appliance isn't shown here")
+    assert name not in json.dumps(cards, ensure_ascii=False)  # cards are templates there
+    # "Anything else" belongs to a tank with nothing named on it.
+    assert "sensor.radiate_other_oil_per_day_estimate" not in shown
+
+
 def test_analysis_shows_the_tank_level_by_day():
-    views = build_dashboard(_with_tank(TankConfig(2000)))["views"]
+    site = _with_tank(TankConfig(2000))
+    views = build_dashboard(site, oil=OilParts(tank=True))["views"]
     (_, graph) = _room(views[ANALYSIS]["sections"], "Oil tank")["cards"]
     assert graph["entities"][0]["entity"] == "sensor.radiate_oil_left"
     assert graph["stat_types"] == ["mean"] and graph["energy_date_selection"] is True
