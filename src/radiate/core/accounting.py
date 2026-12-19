@@ -31,10 +31,10 @@ PARTIAL_AFTER_S = 30 * 60  # time missed (unseen or unread) in a day that is sti
 FALLBACK_OK_S = 10 * 60
 UNREAD_ALERT_S = 10 * 60  # relay unread for longer than this in a day raises an alert
 UNREAD_MESSAGE = (
-    "The boiler relay couldn't be read for more than 10 minutes today, "
-    "so today's burner hours may be too low"
+    "The boiler relay or its power couldn't be read for more than 10 minutes today. "
+    "Any burner time in those minutes isn't counted"
 )
-MIN_RATE_RELAY_S = 30 * 60  # relay time before burner starts per relay hour means much
+MIN_RATE_RELAY_S = 30 * 60  # relay time before relights per relay hour mean much
 HISTORY_DAYS = 7
 BALANCE_FULL_SPREAD_MIN = 120.0
 # Burn-length histogram, minutes: under 10, 10 to 20, ..., 120 and over.
@@ -80,7 +80,9 @@ class DayTotals:
     spreads_min: list[float] = field(default_factory=list)  # arrival spread per burn
     below_min: dict[str, float] = field(default_factory=dict)  # comfort minutes below
     unseen_s: float = 0.0  # time in this day that Radiate did not see
-    relay_unread_s: float = 0.0  # time Radiate ran but could not read the relay or its power
+    # Time Radiate ran but could not read the relay or its power, and counted no burner
+    # time for (a lost power reading with the heating relay on is `fallback_s` instead).
+    relay_unread_s: float = 0.0
 
     @property
     def partial(self) -> bool:
@@ -151,6 +153,7 @@ class Ledger:
         # The interval since the last tick belongs to the day it started in, and is
         # counted by what was seen at its start.
         d = self.today
+        burned = d.burner_s
         if self.relay:
             d.relay_s += dt
         if self.burner is not None:
@@ -163,7 +166,7 @@ class Ledger:
             d.burner_s += dt
         if self.store_burner:
             d.store_firing_s += dt
-        if self.unread:
+        if self.unread and d.burner_s == burned:
             d.relay_unread_s += dt
         # Time since local midnight, when known, for the part of a gap in a new day.
         since_midnight = minute * 60.0 if minute is not None else 0.0
@@ -260,6 +263,8 @@ class Ledger:
 
         # A few unmetered minutes (a restart, a missing power reading) leave the day metered.
         mixed = t.fallback_s >= FALLBACK_OK_S
+        # Each heating call lights the burner once; any more are the boiler's own thermostat.
+        relights = max(0, t.burner_starts - len(t.starts))
         spreads = t.spreads_min
         return {
             "day": t.day,
@@ -284,11 +289,12 @@ class Ledger:
                 "store_hours": h(t.store_firing_s) if metered else None,
                 "store_starts": t.store_starts if metered else None,
                 "store_litres": litres_for(t.store_firing_s) if metered else None,
-                # The burner lighting for either circuit, the most in any hour, and the
-                # heating's per hour of relay time (its own thermostat cycles inside a call).
+                # The burner lighting for either circuit, and the most in any hour. Then
+                # the heating's relights inside calls, and how many per hour of relay time.
                 "starts": len(t.lit) if metered else None,
                 "max_starts_in_hour": most_in_an_hour(t.lit) if metered else None,
-                "starts_per_relay_hour": round(t.burner_starts / (t.relay_s / 3600), 1)
+                "relights": relights if metered else None,
+                "relights_per_relay_hour": round(relights / (t.relay_s / 3600), 1)
                 if metered and t.relay_s >= MIN_RATE_RELAY_S
                 else None,
             },
