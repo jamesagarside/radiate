@@ -932,7 +932,13 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("path")
     c.add_argument("--data-dir", help=DATA_DIR_HELP)
     c.set_defaults(func=_check_config)
-    d = sub.add_parser("dashboard", help="print a Home Assistant dashboard for the house")
+    d = sub.add_parser(
+        "dashboard",
+        help="print a Home Assistant dashboard for the house",
+        description="Print a Home Assistant dashboard for the house. It reads the house file only, "
+        "so it leaves out the oil tank's level, days left and last refill: for those, copy the "
+        "dashboard from Settings > Home Assistant in the web UI.",
+    )
     d.add_argument("path", help="house configuration file")
     d.add_argument("--title", default="Heating", help="dashboard title")
     d.add_argument(

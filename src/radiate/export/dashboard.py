@@ -8,14 +8,17 @@ section, turn the house file into a Lovelace dashboard with three views:
   hot-water store with a boost button, then one tile per room with its reading, whether
   it is heating and its target to change, then who is away.
 - **Rooms**: whole-house history, then the boiler (its state and history, alerts, and
-  today's burner time and starts), then one section per room with its temperature trend,
+  today's burner time and starts), then the oil tank once the server has had a level
+  (its level and history, the days left, what the boiler and each appliance use and cost,
+  and the last refill; from the house file alone, only what appliances and costs give),
+  then one section per room with its temperature trend,
   humidity, Radiate's heating control with a button back to the schedule, its opening
   limit, a stuck valve warning while there is one, and valve activity (room against
   target, heating shaded), then device batteries. The live window is `hours`, set when
   the dashboard is built.
 - **Analysis**: a date picker (the `energy-date-selection` card) drives every card on the
   view, so the reader chooses the day, week, month or a custom range. It shows the
-  boiler's burner hours, starts and oil over the period, then per room the lowest,
+  boiler's burner hours, starts and oil over the period, the tank's level, then per room the lowest,
   average and highest temperature, a min/mean/max chart and peak humidity, plus a
   house-wide comparison of averages. These read Home Assistant's long-term statistics,
   so they reach back beyond the recorder's purge window.
@@ -43,11 +46,12 @@ from __future__ import annotations
 import json
 import re
 import unicodedata
+from dataclasses import dataclass
 from typing import Any
 
 from radiate.config import RoomDevices, SiteConfig
 from radiate.config.household import Person
-from radiate.core.types import HeatSource, RoomConfig, RoomRole
+from radiate.core.types import Appliance, HeatSource, RoomConfig, RoomRole
 
 DEFAULT_HOURS = 24
 MAX_HOURS = 14 * 24  # the recorder keeps 14 days in the reference install
@@ -91,6 +95,23 @@ RADIATE_NAMES: dict[tuple[str, str], str] = {
     ("sensor", "relay_starts_today"): "Starts today",
     ("sensor", "oil_today"): "Oil used today",
     ("sensor", "heat_today"): "Heat delivered today",
+    ("sensor", "burner_starts_today"): "Burner starts today (measured)",
+    ("sensor", "store_burner_hours_today"): "Hot-water burner hours today (measured)",
+    ("sensor", "total_oil_today"): "Total oil used today (estimate)",
+    ("sensor", "oil_left"): "Oil left",
+    ("sensor", "oil_days_left"): "Days of oil left",
+    ("sensor", "oil_days_left_low"): "Days of oil left, low (estimate)",
+    ("sensor", "oil_days_left_high"): "Days of oil left, high (estimate)",
+    ("sensor", "oil_days_left_boiler_only"): "Days of oil left, boiler only (estimate)",
+    ("sensor", "oil_per_day"): "Oil used per day (measured)",
+    ("sensor", "boiler_oil_per_day"): "Boiler oil per day (estimate)",
+    ("sensor", "other_oil_per_day"): "Other oil per day (estimate)",
+    ("sensor", "oil_last_refill"): "Last oil refill",
+    ("sensor", "boiler_cost_today"): "Boiler cost today (estimate)",
+    ("sensor", "boiler_cost_month"): "Boiler cost this month (estimate)",
+    ("sensor", "oil_cost_today"): "Oil cost today (estimate)",
+    ("sensor", "oil_cost_month"): "Oil cost this month (estimate)",
+    ("binary_sensor", "oil_tank_stale"): "Oil tank reading stale",
     ("sensor", "opening_limit"): "Opening limit",
     ("switch", "fire_switch"): "Fire lit",
     ("select", "mode"): "Heating mode",
@@ -126,6 +147,45 @@ def radiate_entity(domain: str, key: str | None = None, room: RoomConfig | None 
     device = room.name if room else RADIATE_DEVICE
     name = f"{device} {RADIATE_NAMES[(domain, key)]}" if key else device
     return f"{domain}.{slug(name)}"
+
+
+# Names that take an oil appliance's name, for entities of the "Radiate" device.
+APPLIANCE_NAMES: dict[tuple[str, str], str] = {
+    ("switch", "appliance"): "{appliance}",
+    ("sensor", "appliance_oil_per_day"): "{appliance} oil per day (estimate)",
+    ("sensor", "appliance_cost_today"): "{appliance} cost today (estimate)",
+    ("sensor", "appliance_cost_month"): "{appliance} cost this month (estimate)",
+}
+
+
+def appliance_entity(domain: str, key: str, appliance: Appliance) -> str:
+    """Entity ID of one of an oil appliance's entities: `switch.radiate_range_cooker`."""
+    name = APPLIANCE_NAMES[(domain, key)].format(appliance=appliance.name)
+    return f"{domain}.{slug(f'{RADIATE_DEVICE} {name}')}"
+
+
+def spelled_alike(name: str) -> bool:
+    """Whether `slug` gives a name the ID Home Assistant does. Home Assistant writes other
+    alphabets, and letters such as "\u00df", in Latin ones, which `slug` can only drop."""
+    letters = unicodedata.normalize("NFKD", re.sub("[\u2018\u2019\u201c\u201d]", "", name))
+    return all(c.isascii() or unicodedata.combining(c) for c in letters)
+
+
+@dataclass(frozen=True, slots=True)
+class OilParts:
+    """Which of the integration's oil entities the house has. Home Assistant shows an error
+    for an entity that doesn't exist, so a card needs to know. An appliance's entities come
+    with the appliance, so they need nothing here."""
+
+    tank: bool = False  # the server has had a tank level (`has_oil_tank` in radiate-ha)
+    priced: bool = False  # an oil price is known, so there are costs
+    metered: bool = False  # the relay measures the burner
+
+    @classmethod
+    def configured(cls, site: SiteConfig) -> OilParts:
+        """What the house file alone says. Only a running server knows whether there are
+        tank readings or burner metering."""
+        return cls(priced=site.house.tank.price_per_litre is not None)
 
 
 # The away binary sensor's name has the person in it ("{person} away" in strings.json).
@@ -384,8 +444,9 @@ def _button(name: str, icon: str, action: Card, grid: Card = _THIRD) -> Card:
     }
 
 
-def _boiler(site: SiteConfig, hours: int) -> Card:
-    """The boiler now and over the window, alerts, and today's burner use."""
+def _boiler(site: SiteConfig, hours: int, oil: OilParts) -> Card:
+    """The boiler now and over the window, alerts, and today's burner use. Each name says
+    what the figure covers, and whether it is an estimate."""
     boiler = radiate_entity("sensor", "boiler_state")
     cards: list[Card] = [
         {"type": "heading", "heading": "Boiler", "icon": "mdi:water-boiler"},
@@ -400,14 +461,140 @@ def _boiler(site: SiteConfig, hours: int) -> Card:
             "entities": [{"entity": boiler, "name": "Boiler"}],
             "grid_options": _FULL,
         },
-        _tile(radiate_entity("sensor", "burner_hours_today"), "Burner today"),
-        _tile(radiate_entity("sensor", "relay_starts_today"), "Starts today"),
+        _tile(radiate_entity("sensor", "burner_hours_today"), "Burner today, heating"),
+        _tile(radiate_entity("sensor", "relay_starts_today"), "Relay starts today, heating"),
     ]
+    if oil.metered:
+        cards.append(
+            _tile(
+                radiate_entity("sensor", "store_burner_hours_today"),
+                "Burner today, hot water",
+            )
+        )
+        cards.append(_tile(radiate_entity("sensor", "burner_starts_today"), "Burner starts today"))
     # Litres and kWh exist only with a nozzle rating; without one the entities are absent.
     if site.house.boiler.nozzle_lph is not None:
-        cards.append(_tile(radiate_entity("sensor", "oil_today"), "Oil today"))
-        cards.append(_tile(radiate_entity("sensor", "heat_today"), "Heat today"))
+        cards.append(_tile(radiate_entity("sensor", "oil_today"), "Heating oil today (estimate)"))
+        if oil.metered:
+            cards.append(
+                _tile(
+                    radiate_entity("sensor", "total_oil_today"),
+                    "Heating and hot-water oil today (estimate)",
+                )
+            )
+        cards.append(
+            _tile(radiate_entity("sensor", "heat_today"), "Heat to rooms today (estimate)")
+        )
     return {"type": "grid", "column_span": 2, "cards": cards}
+
+
+def _tank(site: SiteConfig, hours: int, oil: OilParts) -> Card:
+    """The oil tank: its level and history, the days left, what uses the oil and what that
+    costs, each appliance's switch, and the last refill. Without tank readings, only what
+    the appliances and the price give."""
+    every = site.house.tank.appliances
+    appliances = [a for a in every if spelled_alike(a.name)]
+    cards: list[Card] = [
+        {"type": "heading", "heading": "Oil tank" if oil.tank else "Oil", "icon": "mdi:barrel"}
+    ]
+    if oil.tank:
+        cards += _tank_now(hours)
+    if oil.tank or appliances:
+        cards.append({"type": "heading", "heading": "What uses it", "heading_style": "subtitle"})
+    if oil.tank:
+        cards += [
+            _tile(radiate_entity("sensor", "oil_per_day"), "Whole tank, a day (measured)", _FULL),
+            _tile(
+                radiate_entity("sensor", "boiler_oil_per_day"),
+                "Boiler, a day: heating and hot water (estimate)",
+                _FULL,
+            ),
+        ]
+    for a in appliances:
+        cards.append(
+            _tile(
+                appliance_entity("sensor", "appliance_oil_per_day", a),
+                f"{a.name}, a day (estimate)",
+                _FULL,
+            )
+        )
+    if oil.tank and not every:
+        cards.append(
+            _tile(
+                radiate_entity("sensor", "other_oil_per_day"),
+                "Anything else, a day (estimate)",
+                _FULL,
+            )
+        )
+    if oil.priced:
+        cards.append({"type": "heading", "heading": "Cost", "heading_style": "subtitle"})
+        for period, words in (("today", "today"), ("month", "this month")):
+            parts = [(radiate_entity("sensor", f"boiler_cost_{period}"), "Boiler")]
+            parts += [
+                (appliance_entity("sensor", f"appliance_cost_{period}", a), a.name)
+                for a in appliances
+            ]
+            parts.append((radiate_entity("sensor", f"oil_cost_{period}"), "Whole tank"))
+            cards += [_tile(entity, f"{name} {words} (estimate)") for entity, name in parts]
+    if appliances:
+        # The switch tells Radiate whether to count the appliance. It can't turn it on.
+        cards.append({"type": "heading", "heading": "In use", "heading_style": "subtitle"})
+        cards += [
+            _tile(
+                appliance_entity("switch", "appliance", a),
+                f"{a.name} in use",
+                tap_action={"action": "toggle"},
+            )
+            for a in appliances
+        ]
+    if every:
+        cards.append(
+            _tile(
+                radiate_entity("sensor", "oil_days_left_boiler_only"),
+                "Days left, boiler only (estimate)",
+            )
+        )
+    if oil.tank:
+        cards.append(_tile(radiate_entity("sensor", "oil_last_refill"), "Last refill", _FULL))
+    if left_out := len(every) - len(appliances):
+        # No names: Home Assistant reads a markdown card as a template.
+        what = "1 appliance isn't" if left_out == 1 else f"{left_out} appliances aren't"
+        cards.append(
+            {
+                "type": "markdown",
+                "content": f"{what} shown here. Radiate can't tell what entity IDs Home "
+                "Assistant made from the name. You can add the tiles by hand, from the "
+                "Radiate device's page.",
+                "grid_options": _FULL,
+            }
+        )
+    return {"type": "grid", "column_span": 2, "cards": cards}
+
+
+def _tank_now(hours: int) -> list[Card]:
+    """The level and its history, and the days left."""
+    level = radiate_entity("sensor", "oil_left")
+    stale = radiate_entity("binary_sensor", "oil_tank_stale")
+    return [
+        _tile(
+            stale,
+            "Oil level is old, so these are estimates",
+            _FULL,
+            color="amber",
+            visibility=[{"condition": "state", "entity": stale, "state": "on"}],
+        ),
+        _tile(level, "Oil left (measured)"),
+        _tile(radiate_entity("sensor", "oil_days_left"), "Days left (estimate)"),
+        _tile(radiate_entity("sensor", "oil_days_left_low"), "Days left, at least"),
+        _tile(radiate_entity("sensor", "oil_days_left_high"), "Days left, at most"),
+        {
+            "type": "history-graph",
+            "title": f"Oil left, last {_window_label(hours)}",
+            "hours_to_show": hours,
+            "entities": [{"entity": level, "name": "Oil left"}],
+            "grid_options": _FULL,
+        },
+    ]
 
 
 # Overview view ------------------------------------------------------------------------
@@ -615,8 +802,31 @@ def _comparison(site: SiteConfig) -> Card:
     return {"type": "grid", "column_span": 2, "cards": cards}
 
 
+def _tank_level() -> Card:
+    """The tank's level by day over the picked period. A jump up is a refill."""
+    return {
+        "type": "grid",
+        "column_span": 2,
+        "cards": [
+            {"type": "heading", "heading": "Oil tank", "icon": "mdi:barrel"},
+            {
+                "type": "statistics-graph",
+                "title": "Oil left by day (measured)",
+                "entities": [{"entity": radiate_entity("sensor", "oil_left"), "name": "Oil left"}],
+                "stat_types": ["mean"],
+                "chart_type": "line",
+                "period": "day",
+                "energy_date_selection": True,
+                "hide_legend": True,
+                "grid_options": _FULL,
+            },
+        ],
+    }
+
+
 def _boiler_use(site: SiteConfig) -> Card:
-    """Burner hours, starts and oil over the picked period, and burner hours by day.
+    """Burner hours, starts and oil over the picked period, and burner hours by day. All
+    are for heating only, without hot water.
 
     The daily totals reset at midnight (`total` with `last_reset`), so their `change` over
     a period is the period's total.
@@ -624,16 +834,22 @@ def _boiler_use(site: SiteConfig) -> Card:
     hours = radiate_entity("sensor", "burner_hours_today")
     cards: list[Card] = [
         {"type": "heading", "heading": "Boiler", "icon": "mdi:water-boiler"},
-        _picked("change", hours, "Burner hours", "mdi:fire"),
-        _picked("change", radiate_entity("sensor", "relay_starts_today"), "Starts", "mdi:counter"),
+        _picked("change", hours, "Burner hours, heating", "mdi:fire"),
+        _picked(
+            "change",
+            radiate_entity("sensor", "relay_starts_today"),
+            "Relay starts, heating",
+            "mdi:counter",
+        ),
     ]
     if site.house.boiler.nozzle_lph is not None:
-        cards.append(_picked("change", radiate_entity("sensor", "oil_today"), "Oil", "mdi:barrel"))
+        oil = radiate_entity("sensor", "oil_today")
+        cards.append(_picked("change", oil, "Heating oil (estimate)", "mdi:barrel"))
     cards.append(
         {
             "type": "statistics-graph",
-            "title": "Burner hours by day",
-            "entities": [{"entity": hours, "name": "Burner hours"}],
+            "title": "Burner hours by day, heating",
+            "entities": [{"entity": hours, "name": "Burner hours, heating"}],
             "stat_types": ["change"],
             "chart_type": "bar",
             "period": "day",
@@ -649,13 +865,19 @@ def _boiler_use(site: SiteConfig) -> Card:
 
 
 def build_dashboard(
-    site: SiteConfig, title: str = "Heating", hours: int = DEFAULT_HOURS, radiate: bool = True
+    site: SiteConfig,
+    title: str = "Heating",
+    hours: int = DEFAULT_HOURS,
+    radiate: bool = True,
+    oil: OilParts | None = None,
 ) -> dict[str, Any]:
     """Lovelace configuration for the house, ready for YAML mode or the raw editor.
 
     `radiate=False` leaves out everything from Radiate's integration, for a house that
-    runs Zigbee2MQTT without Radiate.
+    runs Zigbee2MQTT without Radiate. `oil` is which oil entities there are. Without it,
+    the house file says, which can't tell whether there are tank readings.
     """
+    oil = oil or OilParts.configured(site)
     if not 1 <= hours <= MAX_HOURS:
         raise ValueError(f"hours must be between 1 and {MAX_HOURS}, got {hours}")
     rooms = site.house.rooms
@@ -667,13 +889,17 @@ def build_dashboard(
         overview.append(people)
     live = [_house(site, hours)]
     if radiate:
-        live.append(_boiler(site, hours))
+        live.append(_boiler(site, hours, oil))
+        if oil.tank or oil.priced or site.house.tank.appliances:
+            live.append(_tank(site, hours, oil))
     live += [room_section(r, site.devices[r.id], hours, radiate) for r in rooms]
     if batteries := _batteries(site):
         live.append(batteries)
     analysis = [_comparison(site)]
     if radiate:
         analysis.append(_boiler_use(site))
+        if oil.tank:
+            analysis.append(_tank_level())
     analysis += [s for r in rooms if (s := analysis_section(r, site.devices[r.id]))]
     base = slug(title) or "heating"
 
@@ -787,6 +1013,10 @@ def to_yaml(data: dict[str, Any]) -> str:
 
 
 def dashboard_yaml(
-    site: SiteConfig, title: str = "Heating", hours: int = DEFAULT_HOURS, radiate: bool = True
+    site: SiteConfig,
+    title: str = "Heating",
+    hours: int = DEFAULT_HOURS,
+    radiate: bool = True,
+    oil: OilParts | None = None,
 ) -> str:
-    return YAML_HEADER + to_yaml(build_dashboard(site, title, hours, radiate))
+    return YAML_HEADER + to_yaml(build_dashboard(site, title, hours, radiate, oil))

@@ -111,7 +111,14 @@ def test_pyodide_is_pinned_to_an_exact_version():
     assert "cdn.jsdelivr.net/pyodide/v${PYODIDE_VERSION}/full/" in worker
 
 
-def test_zip_contains_every_module_the_worker_imports(site):
+def worker_packages() -> list[str]:
+    """The Pyodide packages demo-worker.js loads. Nothing else is installed there."""
+    worker = (ROOT / "web" / "public" / "demo-worker.js").read_text()
+    (found,) = re.findall(r"loadPyodide\(\{[^}]*packages: \[([^\]]*)\]", worker) or [""]
+    return re.findall(r'"([\w-]+)"', found)
+
+
+def test_zip_contains_every_module_the_worker_imports(site, tmp_path):
     entries = build_demo.worker_entry_modules()
     assert "radiate.server.bridge" in entries
     zip_path = site / "static" / "radiate.zip"
@@ -122,11 +129,22 @@ def test_zip_contains_every_module_the_worker_imports(site):
         assert f"{path}.py" in names or f"{path}/__init__.py" in names, module
     assert "radiate/server/app.py" not in names  # aiohttp lives there
 
-    # Import from the zip alone, in a clean interpreter, as the worker does.
+    # Import from the zip alone, in a clean interpreter, as the worker does: Pyodide has no
+    # time zone data of its own, and only the packages the worker loads.
+    for name in worker_packages():
+        (tmp_path / name).symlink_to(Path(importlib.util.find_spec(name).origin).parent)
     probe = f"""
 import sys
+import zoneinfo
+zoneinfo.reset_tzpath(to=[])
 sys.path[:] = [p for p in sys.path if "site-packages" not in p and not p.endswith("src")]
-sys.path.insert(0, {str(zip_path)!r})
+try:
+    zoneinfo.ZoneInfo("Europe/London")
+except zoneinfo.ZoneInfoNotFoundError:
+    pass
+else:
+    raise SystemExit("this interpreter has zone data the demo doesn't")
+sys.path[:0] = [{str(zip_path)!r}, {str(tmp_path)!r}]
 import json
 for name in {entries!r}:
     __import__(name)
@@ -135,6 +153,8 @@ s = DemoSession()
 s.step(5)
 state = json.loads(s.request("GET", "state"))
 assert state["status"] == 200 and len(state["body"]["rooms"]) == 9, state
+levels = json.loads(s.request("GET", "oil-tank/levels"))
+assert levels["status"] == 200 and len(levels["body"]["days"]) == 60, levels
 # The household setup works without PyYAML: the demo keeps its save in memory.
 raw = dict(people=dict(sam=dict(weekdays=dict(up="07:00", bed="23:00"))),
            rooms=dict(lounge=dict(use="in_use")))

@@ -17,10 +17,12 @@ Transport-free, like `bridge`: the browser demo answers it too.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
 
+from radiate.config import SiteConfig
 from radiate.config.away import local_iso
-from radiate.export.dashboard import DEFAULT_HOURS, MAX_HOURS, dashboard_yaml
+from radiate.export.dashboard import DEFAULT_HOURS, MAX_HOURS, OilParts, dashboard_yaml
 
 from .runtime import Runtime
 
@@ -74,6 +76,20 @@ def integration_view(rt: Runtime) -> dict:
     }
 
 
+def oil_parts(rt: Runtime, site: SiteConfig) -> OilParts:
+    """Which oil entities the integration has, from what this server has seen: a tank
+    level, a price and burner metering. Settings alone aren't a tank: the integration
+    creates the tank's entities once there are readings (`measured_since`)."""
+    found = OilParts.configured(site)
+    ledger = rt.state.ledger
+    days = [ledger.summary(None), *ledger.history[-1:]]
+    return OilParts(
+        tank=rt.tank.first_at is not None,
+        priced=found.priced or rt.oil_view()["price"] is not None,
+        metered=any((d.get("burner") or {}).get("metered") for d in days),
+    )
+
+
 def dashboard_view(rt: Runtime, query: Mapping[str, Any]) -> dict:
     """`GET ha/dashboard`: the dashboard as YAML, what it was built with, and the
     integration's last report. Raises DashboardQueryError for a bad query, and
@@ -84,9 +100,11 @@ def dashboard_view(rt: Runtime, query: Mapping[str, Any]) -> dict:
     site = getattr(getattr(rt, "setup", None), "site", None)
     if site is None:
         raise LookupError("no house configuration to build a dashboard from")
+    # The tank and the boiler as they are now: Settings changes them while the server runs.
+    site = replace(site, house=replace(site.house, tank=rt.cfg.tank, boiler=rt.cfg.boiler))
     people = site.household.people if site.household else ()
     return {
-        "yaml": dashboard_yaml(site, title, hours, radiate),
+        "yaml": dashboard_yaml(site, title, hours, radiate, oil_parts(rt, site)),
         "title": title,
         "hours": hours,
         "radiate": radiate,

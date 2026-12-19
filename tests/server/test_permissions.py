@@ -203,6 +203,7 @@ READS = [
     "/api/v1/layout",
     "/api/v1/suggestions",
     "/api/v1/savings",
+    "/api/v1/oil-tank/levels",
 ]
 
 

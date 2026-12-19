@@ -58,16 +58,16 @@ export function headlineText(v) {
     const t = v.totals;
     const since = longDate(t.since);
     const comfort = comfortClause(t.warm_share);
-    if (Math.abs(t.litres_saved) < 0.05) return `About the same oil as the baseline since ${since}, ${comfort}.`;
-    if (t.litres_saved < 0) return `About ${litresUnit(t.litres_saved)} more than the baseline since ${since}, ${comfort}.`;
-    return `About ${litresUnit(t.litres_saved)} of oil saved since ${since}, ${comfort}.`;
+    if (Math.abs(t.litres_saved) < 0.05) return `About the same heating oil as the baseline since ${since}, ${comfort}.`;
+    if (t.litres_saved < 0) return `About ${litresUnit(t.litres_saved)} more heating oil than the baseline since ${since}, ${comfort}.`;
+    return `About ${litresUnit(t.litres_saved)} of heating oil saved since ${since}, ${comfort}.`;
   }
   if (v.status === "learning") return learningText(v);
   return unavailableHeadline(v);
 }
 
 export function learningText(v) {
-  return `Still learning how much oil this house uses: ${v.why ?? `${v.progress.eligible_days} of ${v.progress.needed_days} days`}.`;
+  return `Still learning how much oil heating this house uses: ${v.why ?? `${v.progress.eligible_days} of ${v.progress.needed_days} days`}.`;
 }
 
 // What still learning means, and when figures start.
@@ -77,7 +77,7 @@ export function learningDetail(v) {
   const days = left
     ? `Figures start once ${p.needed_days} full days have counted, so at least ${left} more ${left === 1 ? "day" : "days"}`
     : `${p.eligible_days} days have counted`;
-  return `${days}, and once oil use follows the weather closely enough to compare with the baseline. Until then, this is the oil used each day so far.`;
+  return `${days}, and once oil use follows the weather closely enough to compare with the baseline. Until then, this is the heating oil used each day so far.`;
 }
 
 const UNAVAILABLE = {
@@ -111,9 +111,9 @@ export function unavailableText(v) {
 // temperature comes from (older servers don't say).
 export function basisLine(v) {
   const basis = v.litres_upper_bound
-    ? "Litres are an upper bound until the burner itself is measured."
+    ? "They are an upper bound until the burner itself is measured."
     : (v.basis_text ?? "");
-  return [basis, v.outdoor?.text ?? ""].filter(Boolean).join(" ");
+  return ["Litres are estimates for heating only, without hot water.", basis, v.outdoor?.text ?? ""].filter(Boolean).join(" ");
 }
 
 // --- slots: days or weeks ----------------------------------------------------------------
@@ -197,17 +197,17 @@ export function slotText(s) {
 // The chart's text alternative: what it is, the span, and the trend.
 export function trendText(v, list, mode = "days") {
   const unit = mode === "weeks" ? "week" : "day";
-  if (!list.length) return `Oil used each ${unit}: no full ${unit} yet.`;
+  if (!list.length) return `Heating oil used each ${unit}: no full ${unit} yet.`;
   const span = `${list.length} ${list.length === 1 ? unit : `${unit}s`} from ${list[0].tick} to ${list.at(-1).tick}`;
   const counted = list.filter((s) => s.eligible);
   const skipped = list.length - counted.length;
   const notCounted = skipped ? ` ${skipped} not counted.` : "";
   if (v.status !== "ready") {
-    return `Bar chart of oil used each ${unit}, ${span}. ${counted.length} counted so far.${notCounted}`;
+    return `Bar chart of heating oil used each ${unit}, ${span}. ${counted.length} counted so far.${notCounted}`;
   }
   const less = counted.filter((s) => s.saved != null && s.saved >= 0.05).length;
   const more = counted.filter((s) => s.saved != null && s.saved <= -0.05).length;
-  return `Bar chart of oil used each ${unit} against the baseline, ${span}. Less than the baseline on ${less}, more on ${more}.${notCounted}`;
+  return `Bar chart of heating oil used each ${unit} against the baseline, ${span}. Less than the baseline on ${less}, more on ${more}.${notCounted}`;
 }
 
 // The table view: the same numbers as the chart, one row per day.
@@ -223,7 +223,7 @@ export function tableRows(v) {
     fixed(d.comfort_deficit_kh),
   ]);
 }
-export const TABLE_HEAD = ["Day", "Counted", "Oil used (L)", "Baseline (L)", "Saved (L)", "Outdoor", "Rooms in use warm", "Short (degree-hours)"];
+export const TABLE_HEAD = ["Day", "Counted", "Heating oil used (L)", "Baseline (L)", "Saved (L)", "Outdoor", "Rooms in use warm", "Short (degree-hours)"];
 
 // The statistics row, as [label, value, detail].
 export function stats(v) {
@@ -232,8 +232,8 @@ export function stats(v) {
     const pct = t.percent_saved;
     const way = pct == null ? "" : pct < 0 ? `${Math.abs(pct).toFixed(1)}% more than the baseline` : `${pct.toFixed(1)}% less than the baseline`;
     return [
-      [t.litres_saved < 0 ? "Oil over the baseline" : "Oil saved", `About ${litres(t.litres_saved)} L`, way],
-      ["Oil used", `${litres(t.litres_used)} L`, `Baseline about ${litres(t.litres_baseline)} L`],
+      [t.litres_saved < 0 ? "Heating oil over the baseline" : "Heating oil saved", `About ${litres(t.litres_saved)} L`, way],
+      ["Heating oil used", `${litres(t.litres_used)} L`, `Baseline about ${litres(t.litres_baseline)} L`],
       ["Rooms in use warm", percent(t.warm_share), `${t.comfort_deficit_kh.toFixed(1)} degree-hours short in all`],
       ["Days counted", String(t.days), `Since ${shortDate(t.since)}`],
     ];
@@ -243,7 +243,7 @@ export function stats(v) {
   const latest = (v.days ?? []).filter((d) => !d.partial && d.warm_share != null).at(-1);
   return [
     ["Days counted", `${v.progress.eligible_days} of ${v.progress.needed_days}`, ""],
-    ["Oil used on those days", counted.length ? `${litres(used)} L` : NONE, counted.length ? `${litres(used / counted.length)} L a day on average${v.litres_upper_bound ? ", an upper bound" : ""}` : ""],
+    ["Heating oil used on those days", counted.length ? `${litres(used)} L` : NONE, counted.length ? `${litres(used / counted.length)} L a day on average${v.litres_upper_bound ? ", an upper bound" : ""}` : ""],
     ["Rooms in use warm", latest ? percent(latest.warm_share) : NONE, latest ? `On ${shortDate(latest.date)}` : ""],
   ];
 }
@@ -535,7 +535,7 @@ export function createSavings({ transport, isAuthError, onAuth, onView }) {
       setText("savings-learning", learningDetail(v));
     }
     renderStats(v);
-    $("savings-chart-h").textContent = learning ? "Oil used each day so far" : "Oil used against the baseline";
+    $("savings-chart-h").textContent = learning ? "Heating oil used each day so far" : "Heating oil used against the baseline";
     $("savings-legend-base").hidden = learning;
     $("savings-modes").hidden = (v.days ?? []).length < 8;
     list = slots(v, mode);

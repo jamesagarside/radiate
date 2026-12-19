@@ -34,6 +34,7 @@ import "./styles/views.css";
 import "./styles/house.css";
 import "./styles/guide.css";
 import "./styles/savings.css";
+import "./styles/oil.css";
 import "./styles/settings.css";
 import "./styles/data.css";
 import "./styles/demo.css";
@@ -46,6 +47,8 @@ import { weekView } from "./week.js";
 import { createDevices } from "./devices.js";
 import { createSuggestions } from "./suggestions.js";
 import { createSavings, houseLine } from "./savings.js";
+import { createOil } from "./oil.js";
+import { burnerStats } from "./oil-words.js";
 import { createData } from "./data.js";
 import { createHouse, tempColour } from "./house.js";
 import { createGuide, guideNote } from "./guide.js";
@@ -862,7 +865,7 @@ function renderHero(s, status) {
   for (const a of house.slice(0, HOUSE_CHIPS)) {
     const at = a.message.indexOf(": ");
     const [what, text] = at > 0 ? [a.message.slice(0, at), a.message.slice(at + 2)] : [a.message, ""];
-    const href = toDevices && (!a.code || DEVICE_ALERTS.test(a.code)) ? "#devices" : "#guide/alerts";
+    const href = a.code?.startsWith("oil.") && oil.offered() ? "#oil" : toDevices && (!a.code || DEVICE_ALERTS.test(a.code)) ? "#devices" : "#guide/alerts";
     chips.push(html`<li><a class="need-chip" href=${href}><strong>${what}</strong>${text ? html`<span>${text}</span>` : nothing}</a></li>`);
   }
   const rest = house.length - HOUSE_CHIPS;
@@ -1278,10 +1281,8 @@ function render(s) {
 
   lane(document.querySelector(".lane.burns"), s.timeline.burns, s.timeline.window_s);
   lane(document.querySelector(".lane.store"), s.timeline.store, s.timeline.window_s);
-  $("s-starts").textContent = `${b.starts_last_hour}`;
   $("s-pred").textContent = b.predicted_burn_min ? `${b.predicted_burn_min} min` : "–";
-  renderAccounting(s);
-  if (lost) $("s-today-sub").textContent = "Not counted while the relay can't be reached";
+  renderAccounting(s, lost);
   $("s-supply").textContent = b.supply != null ? b.supply.toFixed(2) : "–";
   renderShortCycle(b);
 
@@ -1293,6 +1294,8 @@ function render(s) {
   renderDryRun(s.telemetry);
   renderLearningNotes(s.learning_notes);
   renderPeople(s.away);
+  oil.update(s);
+  renderOilTab();
   rooms.clear();
   for (const r of s.rooms) {
     rooms.set(r.id, r);
@@ -1363,24 +1366,12 @@ function statusLine(s, minBurn) {
 
 // Accounting per local day (spec 5.6). Absent on older servers, and today's values
 // are partial, so every field may be missing or null.
-function renderAccounting(s) {
-  const today = s.accounting?.today;
+function renderAccounting(s, lost) {
   const yesterday = s.accounting?.yesterday;
-  const label = $("s-today-label");
-  if (today) {
-    label.textContent = "Burner today";
-    $("s-today").textContent = today.burner_hours != null ? `${today.burner_hours.toFixed(1)} h` : "–";
-    const parts = [];
-    if (today.starts != null) parts.push(plural(today.starts, "start", "starts"));
-    if (today.litres != null) parts.push(`${today.litres.toFixed(1)} L`);
-    if (today.kwh != null) parts.push(`${Math.round(today.kwh)} kWh`);
-    $("s-today-sub").textContent = parts.join(", ");
-  } else {
-    label.textContent = "Burner hours";
-    const total = s.telemetry?.burner_hours;
-    $("s-today").textContent = total != null ? total.toFixed(1) : "–";
-    $("s-today-sub").textContent = "";
-  }
+  // Each figure says what it covers and whether it's measured (oil-words.js).
+  draw(html`${burnerStats(s).map((f, i) => html`
+    <div data-stat=${f.id}><dt>${f.label}</dt><dd><span class="stat-value">${f.value}</span>
+      <span class="stat-sub">${!i && lost ? "Not counted while the relay can't be reached. " : ""}${f.sub}</span></dd></div>`)}`, $("burner-stats"));
   const balance = yesterday?.balance;
   $("s-balance").textContent = balance?.score != null ? `${Math.round(balance.score)}/100` : "–";
   let note = "No full day yet";
@@ -1673,6 +1664,18 @@ function renderSuggestionCount(n) {
   else tab.removeAttribute("aria-label");
 }
 
+// Oil view (oil.js): the tank, what uses it and what it costs, at #oil. It draws from the
+// state, so a server without a tank shows no link. Its line is on the House view.
+const oil = createOil({
+  transport,
+  isAuthError: (err) => err instanceof AuthError,
+  onAuth: () => askForToken(),
+  pendingValue,
+  change,
+  lockText,
+  toast,
+});
+
 // Savings view (savings.js): the oil saved against the baseline, with comfort beside
 // it, at #savings. Its link shows once the server answers `GET savings`. Once there
 // are figures, the headline also sits on the House view as one line linking to it.
@@ -1775,6 +1778,7 @@ const VIEWS = {
   devices: { offered: () => devicesOffered === true, module: devices },
   suggestions: { offered: () => suggestionsOffered === true, module: suggestions },
   savings: { offered: () => savingsOffered === true, module: savings },
+  oil: { offered: () => oil.offered(), module: oil },
   settings: { offered: () => settingsOffered === true, module: settingsView },
   data: { offered: () => dataOffered === true, module: rawData },
   guide: { offered: () => true, module: guide },
@@ -1849,6 +1853,15 @@ async function offerViews() {
   route(false);
 }
 
+// The Oil view's link follows the state: it shows once there is a tank reading or
+// something else named on the tank.
+function renderOilTab() {
+  const tab = document.querySelector('.view-tab[data-view="oil"]');
+  if (tab.hidden !== oil.offered()) return;
+  tab.hidden = !oil.offered();
+  if (location.hash === "#oil") route(false);
+}
+
 // Login (ADR-0006): when the server has it on, someone without a session goes to the
 // login page, and someone signed in gets the account menu. Token and ingress users don't.
 let loginOn = false;
@@ -1890,6 +1903,7 @@ function showAccount(me) {
   houseView.redraw();
   renderHouse();
   if (last) renderPeople(last.away);
+  oil.redraw();
   $("account").hidden = false;
 }
 

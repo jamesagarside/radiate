@@ -241,7 +241,7 @@ In both modes frost protection and optimum start still fire the boiler. `eco_lim
 
 You can change the demand mode without a restart with the **Eco** and **Comfort** control in the web UI, the Demand mode select in Home Assistant, or the API (`POST /api/v1/settings` with `{"demand_mode": "comfort"}`). That choice is saved in `radiate.db` and overrides `demand_mode` in this file until you send `{"demand_mode": null}`. The web UI and Home Assistant send null when you pick the mode set in this file, so Radiate follows the file again.
 
-`nozzle_lph` is the oil the burner uses in litres per hour. With it, the daily accounting also estimates litres and kWh. With burner metering, the litres come from the time the burner fired. Without it, they come from the time the heating relay was on, so they're an upper bound.
+`nozzle_lph` is the oil the burner uses in litres per hour. With it, the daily accounting also estimates litres and kWh. With burner metering, the litres come from the time the burner fired, with separate figures for heating alone and for heating and hot water together. Without it, they cover heating only and come from the time the heating relay was on, so they're an upper bound.
 
 A service sheet often gives the nozzle size in US gallons per hour at 7 bar. To convert it:
 
