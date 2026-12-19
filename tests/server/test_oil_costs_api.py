@@ -88,6 +88,8 @@ async def test_state_gives_costs_for_each_appliance():
         "currency": "GBP",
         "source": "config",
         "at": None,
+        "stale": False,
+        "unlikely": False,
     }
     (cooker,) = oil["appliances"]
     assert cooker["name"] == "Range cooker" and cooker["basis"] == "measured"
@@ -198,6 +200,28 @@ async def test_home_assistants_price_is_used_until_it_is_taken_back(tmp_path):
     assert oil["today"]["tank"]["cost"] == round(oil["today"]["tank"]["litres"] * 0.9, 2)
     handle(again, "POST", "oil-price", {"price_per_litre": None})
     assert again.describe()["oil"]["price"]["source"] == "config"
+
+
+async def test_a_price_home_assistant_stops_sending_gives_way_to_the_configured_one():
+    rt = await settled()
+    handle(rt, "POST", "oil-price", {"price_per_litre": 0.9, "source": "input_number.oil"})
+    rt.wall.t += 86400 + 60
+    await rt.step()
+    price = rt.describe()["oil"]["price"]
+    assert (price["per_litre"], price["source"], price["stale"]) == (1.08, "config", True)
+    assert price["at"] == "2026-11-18T06:00+00:00"
+    handle(rt, "POST", "oil-price", {"price_per_litre": 0.9})
+    assert rt.describe()["oil"]["price"]["source"] == "home_assistant"
+
+
+async def test_a_price_in_pence_is_logged_once(caplog):
+    rt = await settled()
+    for _ in range(3):
+        price = handle(rt, "POST", "oil-price", {"price_per_litre": 58.4, "currency": "GBP"})
+    assert price["price"]["unlikely"] is True
+    said = [r for r in caplog.records if "oil price" in r.getMessage()]
+    assert len(said) == 1 and said[0].levelname == "WARNING"
+    assert "58.4 GBP" in said[0].getMessage() and "pence" in said[0].getMessage()
 
 
 async def test_the_currency_defaults_to_the_configured_one():
@@ -450,3 +474,30 @@ async def test_yesterday_is_the_last_closed_day_after_an_outage():
     oil = rt.describe()["oil"]
     assert oil["yesterday"] == closed
     assert oil["month"]["days_missing"] == 3
+
+
+@pytest.mark.parametrize(
+    "switches",
+    [{"range_cooker": {"a": 1}}, {"range_cooker": [[1]]}, {"range_cooker": 3}, [1], 7, "x"],
+)
+async def test_bad_saved_switches_do_not_stop_the_start(switches, tmp_path):
+    rt = await settled(tmp_path / "a.db")
+    rt._save_runtime(rt.driver.clock())
+    saved, _ = rt.store.get("runtime")
+    rt.store.put("runtime", {**saved, "appliances": switches})
+    again = house(Store(tmp_path / "a.db"), rt.wall)
+    again.restore()
+    await again.step()
+    assert again.describe()["oil"]["appliances"][0]["on"] is True
+
+
+async def test_the_switch_of_an_appliance_that_is_removed_is_forgotten():
+    rt = await settled()
+    handle(rt, "POST", "appliances/range_cooker", {"on": False})
+    named = rt.cfg
+    rt.cfg = replace(rt.cfg, tank=replace(rt.cfg.tank, appliances=()))
+    await rt.step()
+    assert rt.switches.dump() == {}
+    rt.cfg = named
+    await rt.step()
+    assert rt.describe()["oil"]["appliances"][0]["on"] is True

@@ -647,6 +647,7 @@ class Runtime:
     def _follow_tank(self) -> None:
         """Tell the tank what burns oil now. Never stops the tick."""
         try:
+            self.switches.keep({a.id for a in self.cfg.tank.appliances})
             weight = self.switches.weight(self.cfg.tank)
             self.tank.follow(weight, self._tank_lph(), self.wall())
         except Exception as err:
@@ -766,7 +767,8 @@ class Runtime:
         try:
             self._follow_tank()
             saved = self.store.get(COSTS_KEY) if self.store is not None else None
-            found = Costs.restore(saved[0]) if saved is not None else None
+            ids = {a.id for a in self.cfg.tank.appliances}
+            found = Costs.restore(saved[0], ids) if saved is not None else None
             if found is not None:
                 self.costs = found
                 return
@@ -775,7 +777,9 @@ class Runtime:
             self.tank.learn_draw(self.cfg.tank)
             view = self._tank_view(self.tank, self.state.ledger.history)
             args = (self.tank, view, self.cfg.tank)
-            self.costs.fill(self.daily.days(), *args, self._today()[0], self._tank_lph())
+            self.costs.fill(
+                self.daily.days(), *args, self._today()[0], self.wall(), self._tank_lph()
+            )
             if self.costs.days:
                 self._keep_costs()
         except Exception as err:
@@ -845,6 +849,14 @@ class Runtime:
         if per_litre is not None:
             currency = currency or self.cfg.tank.currency
             price = Price(float(per_litre), currency, "home_assistant", self.wall(), source)
+            last = self.costs.price
+            if price.unlikely and (last is None or last.per_litre != price.per_litre):
+                LOG.warning(
+                    "oil price: %g %s a litre is more than oil costs. Check that the price in "
+                    "Home Assistant isn't in pence or cents",
+                    price.per_litre,
+                    price.currency,
+                )
         self.costs.set_price(price)
         self._keep("oil costs", self._save_costs)
 

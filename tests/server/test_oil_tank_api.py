@@ -165,7 +165,7 @@ def test_an_appliance_with_everything():
         ([{"name": "A", "efficiency": 60}], "tank.appliances[0].efficiency: must be 0.1 to 1"),
         (
             [{"name": "A", "rated_l_per_day": 5}, {"name": "a", "rated_l_per_day": 5}],
-            "tank.appliances[1].id: another appliance has this id",
+            "tank.appliances[1].name: another appliance has this name",
         ),
         (
             [{"name": "A", "rated_l_per_day": 5}, {"name": "B"}],

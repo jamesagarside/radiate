@@ -23,19 +23,30 @@ days and prices them. Nothing here makes a heating decision.
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
 from .accounting import EFFICIENCY, FALLBACK_OK_S, KWH_PER_LITRE
-from .tank import DAY_S, USE_DAYS, Tank, mean_over
+from .tank import DAY_S, MAX_LITRES, RATE_LIMIT_LPD, USE_DAYS, Tank, mean_over
 from .types import TankConfig
 
-VERSION = 1
+VERSION = 2
 CHANGES_KEPT = 50  # of one appliance
 MONTH_DAYS = 31
 NO_LITRES = {"litres": None, "cost": None}
+PRICE_MIN, PRICE_MAX = 0.001, 1000.0  # a litre, in any currency
+CURRENCY = re.compile(r"^[A-Z]{3}$")
+# Home Assistant sends its price every 15 minutes. Without one for this long it is stale.
+PRICE_STALE_S = DAY_S
+# More than a litre of oil costs, so probably in pence or cents. Currencies that aren't here
+# have no such small unit, or Radiate doesn't know what is usual in them.
+UNLIKELY_ABOVE = {
+    **dict.fromkeys(("GBP", "EUR", "USD", "CHF", "CAD", "AUD", "NZD"), 10.0),
+    **dict.fromkeys(("DKK", "NOK", "SEK"), 100.0),
+}
 ENDS = 3  # days averaged at each end of a stretch, so one day's error matters little
 
 
@@ -46,6 +57,10 @@ class Price:
     source: str  # home_assistant or config
     at: float | None = None
     entity: str | None = None  # where Home Assistant took it from
+
+    @property
+    def unlikely(self) -> bool:
+        return self.per_litre > UNLIKELY_ABOVE.get(self.currency, math.inf)
 
 
 @dataclass(slots=True)
@@ -78,6 +93,11 @@ class Switches:
         parts = part_of(cfg)
         return sum(p for aid, p in parts.items() if self.on(aid)) if parts else 1.0
 
+    def keep(self, ids: set[str]) -> None:
+        """Forget appliances that are no longer named. One named again is on."""
+        if not self.changes.keys() <= ids:
+            self.changes = {aid: v for aid, v in self.changes.items() if aid in ids}
+
     def dump(self) -> dict[str, list]:
         return {aid: [list(c) for c in changes] for aid, changes in self.changes.items()}
 
@@ -88,7 +108,7 @@ class Switches:
         for aid, changes in saved.items() if isinstance(saved, dict) else ():
             try:
                 read = [(float(t), bool(on)) for t, on in changes[-CHANGES_KEPT:]]
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, LookupError, OverflowError):
                 continue
             if read and all(math.isfinite(t) for t, _ in read):
                 found.changes[str(aid)] = read
@@ -115,6 +135,7 @@ class OilDay:
     used: dict[str, float] | None = None  # litres by appliance; None: not known yet
     unexplained: float = 0.0
     tank: float | None = None  # litres, when nothing can share them out
+    currency: str | None = None  # of the price
 
     @property
     def boiler(self) -> float | None:
@@ -131,9 +152,17 @@ class Costs:
 
     days: list[OilDay] = field(default_factory=list)  # oldest first, all in one month
     price: Price | None = None
+    before: list[OilDay] = field(default_factory=list)  # the closed month before, as it ended
 
-    def current_price(self, cfg: TankConfig) -> Price | None:
-        if self.price is not None or cfg.price_per_litre is None:
+    def stale(self, now: float) -> bool:
+        """Home Assistant has stopped sending its price."""
+        p = self.price
+        return p is not None and p.at is not None and now - p.at > PRICE_STALE_S
+
+    def current_price(self, cfg: TankConfig, now: float) -> Price | None:
+        """Home Assistant's price, or the configured one when there is none or it is stale.
+        A stale one is still used when no price is configured."""
+        if cfg.price_per_litre is None or (self.price is not None and not self.stale(now)):
             return self.price
         return Price(cfg.price_per_litre, cfg.currency, "config")
 
@@ -146,7 +175,7 @@ class Costs:
         """Days that closed before there was a price get the first one."""
         for d in self.days:
             if d.price is None and price is not None:
-                d.price = price.per_litre
+                d.price, d.currency = price.per_litre, price.currency
 
     def close(
         self,
@@ -165,19 +194,22 @@ class Costs:
         if tank.days and tank.days[-1].day != label:
             return  # closed by a clock that has since been put right
         heating, hot_water = boiler_litres(summary, lph)
-        price = self.current_price(cfg)
+        price = self.current_price(cfg, end)
         day = OilDay(
             label,
             heating,
             hot_water,
             {a.id: round(switches.share(a.id, start, end), 4) for a in cfg.appliances},
             price.per_litre if price is not None else None,
+            currency=price.currency if price is not None else None,
         )
         if heating is None and not lph:
             day.tank = view["measured_use"]["litres_per_day"]
         again = next((d for d in self.days if d.day == label), None)
         if again is not None and (again.boiler or 0.0) > (day.boiler or 0.0):
             day = again  # closed twice: the clock was set back
+        if self.days and self.days[-1].day < _first_of_month(label):
+            self.before = self.days
         self.days = _month([*(d for d in self.days if d.day < label), day])
         self._first_price(price)
         self.settle(tank, view, cfg, lph)
@@ -189,20 +221,21 @@ class Costs:
         view: dict[str, Any],
         cfg: TankConfig,
         today: int,
+        now: float,
         lph: float | None,
     ) -> None:
         """Start the month from closed days saved before costs were (`daily_history`). The
         appliances count as on, as nothing said otherwise."""
-        price = self.current_price(cfg)
+        price = self.current_price(cfg, now)
         days = {d.day: d for d in self.days}
         for s in history:
             label = int(s.get("day", 0))
             if label < today and _same_month(label, today) and label not in days:
                 heating, hot_water = boiler_litres(s, lph)
-                per_litre = price.per_litre if price is not None else None
                 on = {a.id: 1.0 for a in cfg.appliances}
-                days[label] = OilDay(label, heating, hot_water, on, per_litre)
+                days[label] = OilDay(label, heating, hot_water, on, None)
         self.days = _month([days[d] for d in sorted(days)])
+        self._first_price(price)
         self.settle(tank, view, cfg, lph)
 
     def settle(self, tank: Tank, view: dict[str, Any], cfg: TankConfig, lph: float | None) -> None:
@@ -260,7 +293,11 @@ class Costs:
 
     def splits(self, cfg: TankConfig) -> dict[int, dict[str, Any]]:
         """The split of each closed day of the month that has one, for the daily history."""
-        return {d.day: _tally(cfg, [d]).split() for d in self.days if d.known}
+        return {
+            d.day: {"currency": d.currency, **_tally(cfg, [d]).split()}
+            for d in self.days
+            if d.known
+        }
 
     # --- persistence ---------------------------------------------------------------
 
@@ -269,34 +306,65 @@ class Costs:
         return {
             "version": VERSION,
             "days": [[getattr(d, k) for k in OilDay.__slots__] for d in self.days],
+            "before": [[getattr(d, k) for k in OilDay.__slots__] for d in self.before],
             "price": [getattr(p, k) for k in Price.__slots__] if p is not None else None,
         }
 
     @classmethod
-    def restore(cls, data: Any) -> Costs | None:
-        """What was saved, or None when it isn't usable."""
+    def restore(cls, data: Any, ids: set[str] | None = None) -> Costs | None:
+        """What was saved, or None when it isn't usable. Figures are brought within what they
+        can be, and only the appliances in `ids` are kept, when it's given."""
         try:
-            if data["version"] != VERSION:
+            if data["version"] not in (1, VERSION):  # 1 had no currency and no month before
                 return None
-            price = None
-            if data.get("price"):
-                per_litre, currency, source, at, entity = data["price"]
-                price = Price(_n(per_litre), str(currency), str(source), _n(at), entity)
-            days = {}
-            for day, heating, water, on, cost, used, unexplained, tank in data["days"][-400:]:
-                days[int(day)] = OilDay(
-                    int(day),
-                    _n(heating),
-                    _n(water),
-                    {str(k): _n(v) for k, v in on.items()},
-                    _n(cost),
-                    None if used is None else {str(k): _n(v) for k, v in used.items()},
-                    _n(unexplained) or 0.0,
-                    _n(tank),
-                )
-            return cls(_month([days[d] for d in sorted(days)]), price)
+            return cls(
+                _load_days(data["days"], ids),
+                _load_price(data.get("price")),
+                _load_days(data.get("before") or [], ids),
+            )
         except (TypeError, ValueError, LookupError, AttributeError, OverflowError):
             return None
+
+
+def _load_days(saved: Any, ids: set[str] | None) -> list[OilDay]:
+    days = {}
+
+    def each(of: dict, most: float) -> dict[str, float]:
+        return {str(k): _n(v, most) or 0.0 for k, v in of.items() if ids is None or k in ids}
+
+    for day, heating, water, on, cost, used, unexplained, tank, *more in saved[-400:]:
+        price, currency = _n(cost), more[0] if more else None
+        if price is not None and not PRICE_MIN <= price <= PRICE_MAX:
+            price = None
+        days[int(day)] = OilDay(
+            int(day),
+            _n(heating, MAX_LITRES),
+            _n(water, MAX_LITRES),
+            each(on, 1.0),
+            price,
+            None if used is None else each(used, MAX_LITRES),
+            _n(unexplained, MAX_LITRES) or 0.0,
+            _n(tank, RATE_LIMIT_LPD),
+            currency if price is not None and _is_currency(currency) else None,
+        )
+    return _month([days[d] for d in sorted(days)])
+
+
+def _load_price(saved: Any) -> Price | None:
+    """Home Assistant's price, or None when the API would refuse it. It is sent again
+    within 15 minutes."""
+    try:
+        per_litre, currency, source, at, entity = saved
+        per_litre, at = _n(per_litre), _n(at)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if per_litre is None or not PRICE_MIN <= per_litre <= PRICE_MAX or not _is_currency(currency):
+        return None
+    return Price(per_litre, currency, "home_assistant", at, entity and str(entity))
+
+
+def _is_currency(v: Any) -> bool:
+    return isinstance(v, str) and CURRENCY.match(v) is not None
 
 
 def boiler_litres(summary: dict[str, Any], lph: float | None) -> tuple[float | None, float | None]:
@@ -371,7 +439,7 @@ def figures(
 ) -> dict[str, Any]:
     """`oil` for `state`. `view` is `Tank.view`, `today` the open day's accounting summary,
     `history` the closed ones, and `start` the local midnight the day began at."""
-    price = costs.current_price(cfg)
+    price, stale = costs.current_price(cfg, now), costs.stale(now)
     per_litre = price.per_litre if price is not None else None
     parts = part_of(cfg)
     take = _take(tank, view, cfg)
@@ -384,6 +452,7 @@ def figures(
     def a_day(heating: float | None, water: float | None, share: float, on: dict) -> OilDay:
         used = None if full is None else {i: full * p * on[i] * share for i, p in parts.items()}
         day = OilDay(label, heating, water, {}, per_litre, used, extra * share)
+        day.currency = price.currency if price is not None else None
         if heating is None and not lph and view["measured_use"]["litres_per_day"] is not None:
             day.tank = view["measured_use"]["litres_per_day"] * share
         return day
@@ -402,8 +471,12 @@ def figures(
         {a.id: float(switches.on(a.id)) for a in cfg.appliances},
     )
     closed = [d for d in costs.days if _same_month(d.day, label) and d.day < label]
-    known = [d for d in closed if d.known]
     first = _first_of_month(label)
+    # The last closed month. Until the first day of this one closes, it is in `days`.
+    ended = costs.days if costs.days and costs.days[-1].day < first else costs.before
+    if ended and ended[-1].day >= first:
+        ended = []  # the clock was set back
+    start_of = _first_of_month(ended[-1].day) if ended else first
     # The last closed day, as in `accounting`: after an outage it can be further back.
     yesterday = next((d for d in reversed(costs.days) if d.day < label), None)
     usual = tank.draw.usual if tank.draw is not None else None
@@ -438,22 +511,53 @@ def figures(
         else {
             "per_litre": price.per_litre,
             "currency": price.currency,
+            # The price in use: Home Assistant's, or the one in the configuration.
             "source": price.source,
-            "at": iso(price.at) if price.at is not None else None,
+            # When Home Assistant last sent its price, and whether that is over a day ago.
+            "at": iso(costs.price.at) if costs.price and costs.price.at is not None else None,
+            "stale": stale,
+            # More than a litre of oil costs: it may be in pence.
+            "unlikely": price.unlikely,
         },
         "appliances": [appliance(a) for a in cfg.appliances],
         "per_day": _tally(cfg, [per_day]).split(),
         "today": {"day": label, **_tally(cfg, [open_day]).split()},
-        "yesterday": {"day": yesterday.day, **_tally(cfg, [yesterday]).split()}
+        "yesterday": {
+            "day": yesterday.day,
+            "currency": yesterday.currency,
+            **_tally(cfg, [yesterday]).split(),
+        }
         if yesterday is not None and yesterday.known
         else None,
-        "month": {
-            "from": date.fromordinal(first).isoformat(),
-            # Closed days that are counted, and those before today that are not.
-            "days": len(known),
-            "days_missing": max(0, label - first - len(known)),
-            **_tally(cfg, [*known, *([open_day] if open_day.known else [])]).split(),
-        },
+        "month": _a_month(cfg, first, label, closed, [open_day]),
+        "last_month": _a_month(cfg, start_of, _first_of_month(start_of + 31), ended)
+        if ended
+        else None,
+    }
+
+
+def _a_month(
+    cfg: TankConfig, first: int, end: int, closed: list[OilDay], now: Iterable[OilDay] = ()
+) -> dict[str, Any]:
+    """A month from `first` to before `end`: its closed days, and the open day so far.
+
+    Amounts in two currencies don't add up, so after a change of currency the costs are only
+    those of the days since. The litres are the whole month's."""
+    known = [d for d in closed if d.known]
+    days = [*known, *(d for d in now if d.known)]
+    priced = [d for d in days if d.price is not None]
+    currency = priced[-1].currency if priced else None
+    other = [d.day for d in priced if None not in (d.currency, currency) and d.currency != currency]
+    since = max(other) + 1 if other else None
+    return {
+        "from": date.fromordinal(first).isoformat(),
+        # Closed days that are counted, and those before `end` that are not.
+        "days": len(known),
+        "days_missing": max(0, end - first - len(known)),
+        "currency": currency,
+        # The first day the costs count, when the currency changed during the month.
+        "cost_from": date.fromordinal(since).isoformat() if since is not None else None,
+        **_tally(cfg, days, since).split(),
     }
 
 
@@ -486,7 +590,15 @@ def unknown(cfg: TankConfig, switches: Switches) -> dict[str, Any]:
         "per_day": split,
         "today": {"day": None, **split},
         "yesterday": None,
-        "month": {"from": None, "days": 0, "days_missing": 0, **split},
+        "month": {
+            "from": None,
+            "days": 0,
+            "days_missing": 0,
+            "currency": None,
+            "cost_from": None,
+            **split,
+        },
+        "last_month": None,
     }
 
 
@@ -570,17 +682,21 @@ class Tally:
         }
 
 
-def _tally(cfg: TankConfig, days: list[OilDay]) -> Tally:
-    t = Tally(cfg, priced=all(d.price is not None for d in days) and bool(days))
+def _tally(cfg: TankConfig, days: list[OilDay], since: int | None = None) -> Tally:
+    """The days added up. With `since`, the money is only that of the days from it on."""
+    counted = [d for d in days if since is None or d.day >= since]
+    t = Tally(cfg, priced=all(d.price is not None for d in counted) and bool(counted))
     for d in days:
+        # The litres of the days before count, and their money doesn't.
+        price = d.price if since is None or d.day >= since else None
         if d.tank is not None:
-            t.add("tank", d.tank, d.price)
+            t.add("tank", d.tank, price)
             continue
-        t.add("heating", d.heating, d.price)
-        t.add("hot_water", d.hot_water, d.price)
+        t.add("heating", d.heating, price)
+        t.add("hot_water", d.hot_water, price)
         for a in cfg.appliances:
-            t.add(f"a:{a.id}", (d.used or {}).get(a.id, None if d.used is None else 0.0), d.price)
-        t.add("unexplained", d.unexplained or None, d.price)
+            t.add(f"a:{a.id}", (d.used or {}).get(a.id, None if d.used is None else 0.0), price)
+        t.add("unexplained", d.unexplained or None, price)
     return t
 
 
@@ -606,13 +722,14 @@ def _month(days: list[OilDay]) -> list[OilDay]:
     return [d for d in days if _same_month(d.day, days[-1].day)][-MONTH_DAYS:]
 
 
-def _n(v: Any) -> float | None:
+def _n(v: Any, most: float | None = None) -> float | None:
+    """A saved number, brought to between 0 and `most` when that is given."""
     if v is None:
         return None
     v = float(v)
     if not math.isfinite(v):
         raise ValueError("not a number")
-    return v
+    return v if most is None else min(max(v, 0.0), most)
 
 
 def _r(v: float | None) -> float | None:

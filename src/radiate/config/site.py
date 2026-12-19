@@ -18,12 +18,14 @@ from __future__ import annotations
 
 import os
 import re
+import unicodedata
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from radiate.core.accounting import EFFICIENCY, KWH_PER_LITRE
 from radiate.core.estimator import MEMORY_DAYS_MAX, MEMORY_DAYS_MIN
+from radiate.core.oil import CURRENCY, PRICE_MAX, PRICE_MIN
 from radiate.core.outdoor import DEFAULT_STALE_AFTER_S, OutdoorSource
 from radiate.core.types import (
     APPLIANCE_EFFICIENCY,
@@ -77,8 +79,6 @@ from .schedule import (
 
 DEFAULT_TRV_BIAS_K = -1.5
 _ID = re.compile(r"^[a-z0-9_]{1,40}$")
-CURRENCY = re.compile(r"^[A-Z]{3}$")
-PRICE_MIN, PRICE_MAX = 0.001, 1000.0  # an oil price per litre, in any currency
 APPLIANCES_MAX = 5
 APPLIANCE_KEYS = {
     "id",
@@ -488,8 +488,28 @@ def _boiler(ctx: _Ctx, raw: dict) -> BoilerConfig:
 
 
 def slug(name: str) -> str:
-    """An id from a name: "Range cooker" is `range_cooker`."""
-    return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")[:40]
+    """An id from a name: "Range cooker" is `range_cooker`, "Öfen" is `ofen`, and a name
+    with no Latin letters or digits is `appliance`."""
+    plain = unicodedata.normalize("NFKD", name.casefold()).encode("ascii", "ignore").decode()
+    return re.sub(r"[^a-z0-9]+", "_", plain).strip("_")[:40] or "appliance"
+
+
+def appliance_ids(items: list) -> list[str | None]:
+    """Each appliance's id: the one it is given, or one from its name that no other has.
+    None for an item without a name."""
+    named = [i if isinstance(i, dict) else {} for i in items]
+    ids = [i["id"] if isinstance(i.get("id"), str) and i["id"] else None for i in named]
+    taken = {i for i in ids if i}
+    for n, item in enumerate(named):
+        if ids[n] is None and isinstance(item.get("name"), str) and item["name"].strip():
+            base = aid = slug(item["name"].strip())
+            count = 1
+            while aid in taken:
+                count += 1
+                aid = f"{base[:37]}_{count}"
+            taken.add(aid)
+            ids[n] = aid
+    return ids
 
 
 def renamed_tank(raw: dict) -> dict:
@@ -501,7 +521,7 @@ def renamed_tank(raw: dict) -> dict:
         return raw
     tank = {k: v for k, v in raw.items() if k != "other_consumer"}
     if name := (old or "").strip():
-        tank.setdefault("appliances", [{"id": slug(name) or "appliance", "name": name}])
+        tank.setdefault("appliances", [{"id": slug(name), "name": name}])
     return tank
 
 
@@ -518,6 +538,7 @@ def _appliances(ctx: _Ctx, raw: Any, rooms: list[RoomConfig]) -> tuple[Appliance
         return ()
     found: list[Appliance] = []
     warm = {r.id for r in rooms if r.heat_source is HeatSource.CONTINUOUS}
+    ids = appliance_ids(raw)
     for i, item in enumerate(raw):
         q = f"{p}[{i}]."
         if not isinstance(item, dict):
@@ -528,7 +549,9 @@ def _appliances(ctx: _Ctx, raw: Any, rooms: list[RoomConfig]) -> tuple[Appliance
         if not 0 < len(name) <= 40:
             ctx.err(f"{q}name", "required, 40 characters or fewer")
             continue
-        aid = ctx.get(item, "id", str, "", q) or slug(name)
+        if name.casefold() in {a.name.casefold() for a in found}:
+            ctx.err(f"{q}name", "another appliance has this name")
+        aid = ctx.get(item, "id", str, "", q) or ids[i]
         if not _ID.match(aid):
             ctx.err(f"{q}id", "lower-case letters, digits and underscores only")
         elif aid in {a.id for a in found}:

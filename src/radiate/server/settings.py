@@ -44,10 +44,10 @@ from radiate.config.settings import (
 from radiate.config.site import (
     ConfigError,
     SiteConfig,
+    appliance_ids,
     nozzle_warning,
     parse_household,
     parse_with_settings,
-    slug,
 )
 from radiate.export import telemetry
 
@@ -322,7 +322,9 @@ class SettingsEditor:
                 400,
                 {
                     "message": "Not saved: the house would not load with these settings.",
-                    "errors": [_problem(hider.text(p), self._merged(flat)) for p in err.problems],
+                    "errors": [
+                        _problem(hider.problem(p), self._merged(flat)) for p in err.problems
+                    ],
                 },
             ) from None
         try:
@@ -453,9 +455,9 @@ def _normalise(path: str, value: Any) -> Any:
     if path == "tank.appliances" and isinstance(value, list):
         items = [{k: _normalise("", v) for k, v in item.items()} for item in value]
         items = [{k: v for k, v in item.items() if v is not None} for item in items]
-        for item in items:
-            if "id" not in item and isinstance(item.get("name"), str):
-                item["id"] = slug(item["name"])
+        for item, aid in zip(items, appliance_ids(items), strict=True):
+            if aid is not None:
+                item["id"] = aid
         return items or None
     if isinstance(value, str) and not value.strip():
         return None

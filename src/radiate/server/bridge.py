@@ -17,8 +17,9 @@ from typing import Any
 from urllib.parse import parse_qs
 
 from radiate.config.away import parse_local
-from radiate.config.site import CURRENCY, HA_PERSON, PRICE_MAX, PRICE_MIN
+from radiate.config.site import HA_PERSON
 from radiate.core import DemandMode, Mode
+from radiate.core.oil import CURRENCY, PRICE_MAX, PRICE_MIN
 from radiate.core.outdoor import OUTDOOR_MAX_C, OUTDOOR_MIN_C, plausible
 from radiate.core.types import RoomConfig, RoomRole
 from radiate.drivers.devices import ScanRefused

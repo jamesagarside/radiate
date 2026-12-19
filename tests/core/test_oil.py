@@ -93,6 +93,8 @@ def test_december(seed):
         "currency": "GBP",
         "source": "config",
         "at": None,
+        "stale": False,
+        "unlikely": False,
     }
 
 
@@ -290,3 +292,133 @@ def test_the_next_month_starts_again():
     assert oil[31]["month"]["from"] == "2027-01-01" and oil[31]["month"]["days"] == 0
     assert oil[31]["yesterday"]["tank"]["litres"] > 4
     assert oil[33]["month"]["days"] == 2 and oil[33]["month"]["tank"]["litres"] < 30
+
+
+# --- the price, and its currency -------------------------------------------------------------
+
+
+def figures_now(house, now, label, cfg=None):
+    tank = Tank()
+    tank.follow(1.0, NOZZLE, now)
+    today = {**summary(label, 0.0), "burner": {"metered": False}}
+    cfg = cfg or house.cfg
+    view = tank.view(now, [], NOZZLE, str, cfg)
+    args = (house.costs, tank, view, cfg, house.switches, today, [], now, now, NOZZLE, str)
+    return figures(*args)
+
+
+@pytest.mark.parametrize("configured", [1.08, None])
+def test_a_price_home_assistant_stops_sending_goes_stale_after_a_day(configured):
+    house = House(replace(COOKER, price_per_litre=configured))
+    house.costs.set_price(Price(0.9, "EUR", "home_assistant", T0))
+    fresh = figures_now(house, T0 + DAY_S, FIRST)["price"]
+    assert (fresh["per_litre"], fresh["source"], fresh["stale"]) == (0.9, "home_assistant", False)
+    stale = figures_now(house, T0 + DAY_S + 60, FIRST)["price"]
+    assert stale["stale"] is True and stale["at"] == str(T0)
+    used = (stale["per_litre"], stale["currency"], stale["source"])
+    assert used == ((1.08, "GBP", "config") if configured else (0.9, "EUR", "home_assistant"))
+    house.costs.set_price(Price(0.9, "EUR", "home_assistant", T0 + 2 * DAY_S))
+    again = figures_now(house, T0 + 2 * DAY_S, FIRST)["price"]
+    assert (again["source"], again["stale"]) == ("home_assistant", False)
+
+
+def test_a_configured_price_is_never_stale():
+    price = figures_now(House(), T0 + 99 * DAY_S, FIRST)["price"]
+    assert (price["source"], price["at"], price["stale"]) == ("config", None, False)
+
+
+@pytest.mark.parametrize(
+    ("price", "currency", "unlikely"),
+    [(58.4, "GBP", True), (1.08, "GBP", False), (9.9, "EUR", False), (13.5, "SEK", False),
+     (1350.0 / 10, "SEK", True), (180.0, "JPY", False)],
+)  # fmt: skip
+def test_a_price_that_looks_like_pence_is_marked(price, currency, unlikely):
+    house = House(COOKER)
+    house.costs.set_price(Price(price, currency, "home_assistant", T0))
+    assert figures_now(house, T0, FIRST)["price"]["unlikely"] is unlikely
+
+
+def test_a_change_of_currency_starts_the_months_cost_again():
+    """Ten days in pounds and six in euros don't add up to either."""
+    house = House()
+
+    def each(tank, s, now, view, history):
+        if s["day"] == FIRST + 10:
+            house.costs.set_price(Price(1.3, "EUR", "home_assistant", now - DAY_S))
+        elif house.costs.price:
+            house.costs.set_price(replace(house.costs.price, at=now))
+        House.each(house, tank, s, now, view, history)
+
+    simulate(16, cfg=house.cfg, each=each)
+    before, after = house.closed[10]["month"], house.closed[16]["month"]
+    assert before["cost_from"] is None and before["tank"]["cost"] > 70
+    assert after["cost_from"] == "2026-12-11"
+    days = [house.closed[n]["yesterday"] for n in range(11, 17)]
+    assert {d["currency"] for d in days} == {"EUR"}
+    assert house.closed[10]["yesterday"]["currency"] == "GBP"
+    litres = sum(d.boiler + sum(d.used.values()) for d in house.costs.days[10:])
+    assert after["tank"]["cost"] == pytest.approx(litres * 1.3, abs=0.05)
+    assert after["tank"]["litres"] > before["tank"]["litres"] + 30  # litres are the whole month's
+    adds_up_in_money(after)
+
+
+def adds_up_in_money(split: dict) -> None:
+    parts = [split["boiler"], *split["appliances"].values()]
+    assert split["tank"]["cost"] == pytest.approx(sum(p["cost"] for p in parts), abs=0.001)
+
+
+# --- the month before ------------------------------------------------------------------------
+
+
+def test_the_last_month_is_kept_whole_through_the_next():
+    house = House(restart=33)
+    run(35, house, start=2500)
+    end = house.closed[31]["last_month"]  # at the midnight that ended December
+    assert (end["from"], end["days"], end["days_missing"]) == ("2026-12-01", 31, 0)
+    assert end["currency"] == "GBP" and end["cost_from"] is None
+    adds_up(end)
+    assert end["tank"]["litres"] == pytest.approx(7.6 * 31, abs=STEP + 3)
+    assert house.closed[35]["last_month"] == end
+    assert house.closed[35]["month"]["from"] == "2027-01-01"
+    assert house.closed[20]["last_month"] is None
+
+
+# --- saved state out of range ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "price", [[1e308, "GBP", "home_assistant", T0, None], [-1, "GBP", "config", None, None],
+              [1.0, "pounds", "home_assistant", T0, None], {"a": 1}, "x"],
+)  # fmt: skip
+def test_a_saved_price_the_api_would_refuse_is_dropped(price):
+    house = House()
+    run(5, house)
+    found = Costs.restore({**house.costs.dump(), "price": price})
+    assert found.price is None and len(found.days) == 5
+
+
+def test_saved_days_are_kept_within_range():
+    house = House()
+    run(5, house)
+    saved = json.loads(json.dumps(house.costs.dump()))
+    row = saved["days"][2]
+    row[1], row[2], row[4] = 1e300, -5.0, 1e308
+    row[3] = {"range_cooker": 7.0, **{f"x{i}": 1.0 for i in range(1000)}}
+    day = Costs.restore(saved, {"range_cooker"}).days[2]
+    assert 0 <= day.heating <= 1e5 and day.hot_water == 0.0
+    assert day.price is None and day.on == {"range_cooker": 1.0}
+
+
+@pytest.mark.parametrize(
+    "saved",
+    [{"range_cooker": {"a": 1}}, {"range_cooker": [[1]]}, {"range_cooker": 5}, {"range_cooker": None},
+     {"range_cooker": [["x", True]]}, {"range_cooker": [[float("inf"), False]]}, [1], "x", None],
+)  # fmt: skip
+def test_switches_that_cannot_be_read_count_as_on(saved):
+    assert Switches.restore(saved).on("range_cooker") is True
+
+
+def test_switches_of_appliances_that_have_gone_are_dropped():
+    switches = Switches.restore({"range_cooker": [[1.0, False]], "old": [[1.0, False]]})
+    switches.keep({"range_cooker"})
+    assert switches.dump() == {"range_cooker": [[1.0, False]]}
