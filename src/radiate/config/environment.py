@@ -21,8 +21,9 @@ NAME = re.compile(r"\$\{([A-Z0-9_]+)\}")
 # "1" would garble it. A problem at the setting itself hides a value of any length.
 HIDE_FROM_LENGTH = 4
 # Shorter than this a value can be an ordinary word, such as a user called "radiate". It is
-# found only in the same case, so that "Radiate" at the start of a sentence stays.
-ANY_CASE_FROM_LENGTH = 8
+# found only as a whole word and in the same case, so that other text stays readable. From
+# this length on a value is found anywhere, in any case.
+ANYWHERE_FROM_LENGTH = 8
 
 # Problems that say what a setting takes and repeat nothing it holds.
 _REPEATS_NOTHING = re.compile(
@@ -82,7 +83,7 @@ def _within(path: str, parent: str) -> bool:
     return path == parent or path.startswith((f"{parent}.", f"{parent}["))
 
 
-# Where a value can start and end in text: not in the middle of a word. An escape such as
+# Where a short value can start and end in text: not in the middle of a word. An escape such as
 # `%3D` or `\\n` ends in a letter or a digit, and isn't part of the word after it.
 _BEFORE = r"(?:(?<!\w)|(?<=%[0-9A-Fa-f]{2})|(?<=\\[abfnrtv]))"
 _AFTER = r"(?!\w)"
@@ -115,6 +116,8 @@ class Hider:
         )
         longest = sorted(forms, key=len, reverse=True)
         self._any = re.compile("|".join([self._stays.pattern, *map(_token, longest)]))
+        anywhere = [_token(f) for f in longest if len(f) >= ANYWHERE_FROM_LENGTH]
+        self._long = re.compile("|".join([self._stays.pattern, *anywhere]))
 
     @classmethod
     def of(cls, raw: Any, env: Mapping[str, str]) -> Hider:
@@ -122,15 +125,22 @@ class Hider:
         return cls(raw, env)
 
     def text(self, text: str) -> str:
-        """`text` with each value replaced by its variable's name. A value counts where it
-        stands as a whole word, so that `mqtt` doesn't change `zigbee2mqtt`."""
+        """`text` with each value replaced by its variable's name. A short value counts where
+        it stands as a whole word, so that `mqtt` doesn't change `zigbee2mqtt`. A long one
+        counts anywhere."""
+        return self._hide(self._any, text)
 
+    def long(self, text: str) -> str:
+        """`text` with only the long values replaced, for names that are to stay readable."""
+        return self._hide(self._long, text)
+
+    def _hide(self, pattern: re.Pattern, text: str) -> str:
         def one(m: re.Match) -> str:
             it = m.group()
             hidden = self._exact.get(it) or self._any_case.get(it.lower())
             return it if hidden is None or self._stays.fullmatch(it) else hidden
 
-        return self._any.sub(one, text) if self._exact else text
+        return pattern.sub(one, text) if self._exact else text
 
     def problem(self, text: str) -> str:
         """A parser's problem, "path: message". One about a setting that takes a variable
@@ -148,15 +158,15 @@ class Hider:
         path = "".join(
             p if p.lower() in self._keys else self.text(p) for p in re.split(r"([.\[\]])", path)
         )
-        return f"{path}: {self.text(message)}"
+        return f"{self.long(path)}: {self.text(message)}"
 
 
 def _token(form: str) -> str:
-    """A pattern for a value on its own. One of a length that isn't an ordinary word is found
-    in either case, as a host name can come back in the other."""
+    """A pattern for a value: a long one anywhere, and a short one as a whole word. A host
+    name can come back in the other case, so a long one is found in either."""
     pattern = re.escape(form)
-    if len(form) >= ANY_CASE_FROM_LENGTH:
-        pattern = f"(?i:{pattern})"
+    if len(form) >= ANYWHERE_FROM_LENGTH:
+        return f"(?i:{pattern})"
     start = _BEFORE if re.match(r"\w", form[0]) else ""
     return start + pattern + (_AFTER if re.match(r"\w", form[-1]) else "")
 
@@ -170,9 +180,9 @@ def _keys(raw: Any) -> Iterator[Any]:
 
 
 class HidingFormatter(logging.Formatter):
-    """Another formatter's log lines without the values. They are hidden in the message and
-    in an exception's text. The logger's name and the files of a traceback are Radiate's own
-    words, and stay."""
+    """Another formatter's log lines without the values. Long ones are hidden in the
+    whole line. Short ones are hidden in the message and in an exception's text: the logger's
+    name and the files of a traceback stay readable."""
 
     def __init__(self, inner: logging.Formatter, hider: Hider) -> None:
         super().__init__()
@@ -191,4 +201,4 @@ class HidingFormatter(logging.Formatter):
             )
         if record.stack_info:
             said.stack_info = self.hider.text(record.stack_info)
-        return self.inner.format(said)
+        return self.hider.long(self.inner.format(said))

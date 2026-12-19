@@ -300,6 +300,30 @@ def test_ordinary_values_do_not_garble_the_log():
     assert f'File "{__file__}"' in text
 
 
+@pytest.mark.parametrize("text", ["abc{0}", "{0}xyz", "key_{0}_2", "n1{0}9", "Bearer{0}"])
+def test_a_long_value_is_hidden_inside_a_longer_word(text):
+    """In a message, an exception, a traceback's own lines and the logger's name."""
+    hider = Hider.of({"a": TEXT, **BROKER}, {"SOME_SECRET": SECRET, **SHORT})
+    said = text.format(SECRET)
+    assert hider.text(said) == text.format(TEXT)
+    assert hider.text(said.upper()) == text.upper().format(TEXT)
+    assert SECRET not in hider.problem(f"rooms.{said}.name: {said} is not valid")
+    formatter = HidingFormatter(logging.Formatter("%(name)s: %(message)s"), hider)
+    try:
+        exec(compile(f"raise OSError({said!r})", f"/srv/{said}.py", "exec"))
+    except OSError as err:
+        info = (type(err), err, err.__traceback__)
+    record = logging.LogRecord(f"radiate.{said}", logging.INFO, "", 1, "got %s", (said,), info)
+    line = formatter.format(record)
+    assert SECRET not in line and line.count(TEXT) == 4
+
+
+def test_where_a_value_is_long_enough_to_hide_inside_a_word():
+    hider = Hider.of(["${SEVEN}", "${EIGHT}"], {"SEVEN": "abcdefg", "EIGHT": "stuvwxyz"})
+    assert hider.text("1abcdefg1 1stuvwxyz1") == "1abcdefg1 1${EIGHT}1"
+    assert hider.text("abcdefg stuvwxyz") == "${SEVEN} ${EIGHT}"
+
+
 def test_a_replacement_is_not_looked_through_again():
     values = {"A_NAME": "B_NAME", "B_NAME": "A_NAME", "C_NAME": "NAME"}
     hider = Hider.of([f"${{{n}}}" for n in values], values)
