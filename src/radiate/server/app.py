@@ -315,7 +315,7 @@ async def decisions(request: web.Request) -> web.Response:
 async def _json(request: web.Request) -> dict:
     try:
         body = await request.json()
-    except ValueError as err:
+    except (ValueError, RecursionError) as err:  # the second: nested too deeply to read
         raise web.HTTPBadRequest(text="invalid JSON") from err
     if not isinstance(body, dict):
         raise web.HTTPBadRequest(text="expected an object")

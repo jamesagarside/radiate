@@ -5,6 +5,7 @@ can't default open. These tests also walk each role through what it may and may 
 """
 
 import copy
+from dataclasses import replace
 
 import pytest
 from aiohttp import web
@@ -19,6 +20,7 @@ from radiate.config.auth import (
     role_at_least,
 )
 from radiate.config.site import _Ctx
+from radiate.core.types import Appliance
 from radiate.server.app import create_app
 from radiate.server.auth import AccountError, Accounts, AuthService
 from radiate.server.permissions import (
@@ -140,6 +142,8 @@ def test_cli_household_and_readonly(tmp_path, monkeypatch, capsys):
 @pytest.fixture
 async def server(tmp_path):
     rt = make(tmp_path)
+    cooker = Appliance("range_cooker", "Range cooker")
+    rt.cfg = replace(rt.cfg, tank=replace(rt.cfg.tank, appliances=(cooker,)))
     await rt.step()
     accounts = Accounts(Store(":memory:").db)
     accounts.add_user("alex", ADMIN_PW, "admin")
@@ -170,6 +174,7 @@ HOUSEHOLD_CALLS = [
     ("POST", "/api/v1/settings", {"demand_mode": "comfort"}),
     ("POST", "/api/v1/people/{person}/away", {"until": "2026-11-25T18:00"}),
     ("POST", "/api/v1/people/{person}/home", {}),
+    ("POST", "/api/v1/appliances/range_cooker", {"on": False}),
 ]
 
 # Requests only an admin may make.
@@ -185,6 +190,7 @@ ADMIN_CALLS = [
     ("POST", "/api/v1/people/{person}/presence", {"state": "home"}),
     ("POST", "/api/v1/ha/persons", {"persons": []}),
     ("POST", "/api/v1/outdoor", {"temperature_c": 5}),
+    ("POST", "/api/v1/oil-price", {"price_per_litre": 1.08}),
 ]
 
 READS = [
@@ -283,6 +289,28 @@ async def test_viewer_changes_nothing(server):
         r = await call(server, method, path, body, h)
         assert r.status == 403, path
     assert (await server.post("/api/v1/auth/logout", headers=h)).status == 200
+
+
+async def test_an_admin_may_make_them_all(server):
+    h = await as_user(server, "alex", ADMIN_PW)
+    for method, path, body in HOUSEHOLD_CALLS + [c for c in ADMIN_CALLS if c[0] == "POST"]:
+        r = await call(server, method, path, body, h)
+        assert r.status < 400, (path, r.status, await r.text())
+
+
+@pytest.mark.parametrize("depth", [2_000, 200_000])
+async def test_json_nested_too_deeply_is_a_bad_request(server, depth):
+    """On every route that reads a body, and the server carries on."""
+    body = '{"a": ' + "[" * depth + "]" * depth + "}"
+    h = {**TOKEN, "Content-Type": "application/json"}
+    for method, path in PERMISSIONS:
+        if method in ("POST", "PUT"):
+            path = path.replace("{room_id}", "lounge").replace("{appliance_id}", "range_cooker")
+            path = path.replace("{person_id}", person(server))
+            r = await server.request(method, path, data=body, headers=h)
+            assert r.status < 500, (path, r.status)
+    r = await server.post("/api/v1/oil-price", data='{"a": ' + "[" * 200_000, headers=h)
+    assert r.status == 400
 
 
 async def test_admin_token_and_csrf_unchanged(server):
