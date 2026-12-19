@@ -12,6 +12,7 @@ Pure: the caller passes wall-clock seconds. It does little on purpose, as it run
 from __future__ import annotations
 
 import math
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -61,25 +62,33 @@ class LastGood:
             if not math.isfinite(last.at):
                 return None
             last.alerts_at(last.at)
-            fault_alert(last, recorded=True)
+            fault_alert(last)
         except (TypeError, ValueError, LookupError, OverflowError):
             return None
         return last
 
 
-def fault_alert(last: LastGood | None, recorded: bool) -> Reason:
-    """`oil.fault`. `recorded` is False when only the last day couldn't be recorded."""
-    text = "Radiate can't work out the oil figures. "
-    if not recorded:
+def fault_alert(last: LastGood | None, faults: Collection[str] = ("figures",)) -> Reason:
+    """`oil.fault`, worded for what fails: the `figures` or a `reading`, the `saved` records,
+    the last `day`, or only the `costs`."""
+    check = "Check the level at the tank, and Radiate's log for the cause"
+    if not {"figures", "reading"}.isdisjoint(faults):
+        text = "Radiate can't work out the oil figures. "
+    elif "saved" in faults:
+        text = (
+            "Radiate's saved oil records can't be read, so it is measuring oil use again. "
+            "Days of oil left may be missing or out for a few days. "
+        )
+    elif "day" in faults:
         text = (
             "Radiate couldn't record the last day's oil use, so oil use and days of oil left "
             "may be out. "
         )
+    else:
+        text, last = "Radiate can't work out the oil costs. ", None
+        check = "Check Radiate's log for the cause"
     if last is not None and last.view["measured_at"] is not None:
         day = datetime.fromisoformat(last.view["measured_at"])
         level = f"{last.view['level_litres']:,} L"
         text += f"The last known level was {level} on {day.day} {day:%B}. "
-    text += (
-        "Heating carries on as normal. Check the level at the tank, and Radiate's log for the cause"
-    )
-    return Reason("oil.fault", text)
+    return Reason("oil.fault", f"{text}Heating carries on as normal. {check}")

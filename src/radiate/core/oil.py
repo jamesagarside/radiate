@@ -23,7 +23,7 @@ days and prices them. Nothing here makes a heating decision.
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
@@ -35,6 +35,7 @@ from .types import TankConfig
 VERSION = 1
 CHANGES_KEPT = 50  # of one appliance
 MONTH_DAYS = 31
+NO_LITRES = {"litres": None, "cost": None}
 ENDS = 3  # days averaged at each end of a stretch, so one day's error matters little
 
 
@@ -366,6 +367,7 @@ def figures(
     start: float,
     now: float,
     lph: float | None,
+    iso: Callable[[float], str],
 ) -> dict[str, Any]:
     """`oil` for `state`. `view` is `Tank.view`, `today` the open day's accounting summary,
     `history` the closed ones, and `start` the local midnight the day began at."""
@@ -419,7 +421,7 @@ def figures(
             "kind": a.kind,
             "room_id": a.room,
             "on": on,
-            "switched_at": switches.at(a.id),
+            "switched_at": iso(at) if (at := switches.at(a.id)) is not None else None,
             "litres_per_day": _r(mid),
             "low": _r(low),
             "high": _r(high),
@@ -436,7 +438,7 @@ def figures(
             "per_litre": price.per_litre,
             "currency": price.currency,
             "source": price.source,
-            "at": price.at,
+            "at": iso(price.at) if price.at is not None else None,
         },
         "appliances": [appliance(a) for a in cfg.appliances],
         "per_day": _tally(cfg, [per_day]).split(),
@@ -446,9 +448,42 @@ def figures(
             "from": date.fromordinal(first).isoformat(),
             # Closed days that are counted, and those before today that are not.
             "days": len(known),
-            "days_missing": label - first - len(known),
+            "days_missing": max(0, label - first - len(known)),
             **_tally(cfg, [*known, *([open_day] if open_day.known else [])]).split(),
         },
+    }
+
+
+def unknown(cfg: TankConfig, switches: Switches) -> dict[str, Any]:
+    """`oil` when it can't be worked out: what is on the tank, and no figures."""
+    nothing = {"litres": None, "cost": None, "kwh": None}
+    split = {
+        "boiler": {**nothing, "heating": NO_LITRES, "hot_water": NO_LITRES},
+        "appliances": {a.id: nothing for a in cfg.appliances},
+        "unexplained": None,
+        "tank": nothing,
+    }
+    figures = ("litres_per_day", "low", "high", "basis", "usual_litres_per_day")
+    return {
+        "price": None,
+        "appliances": [
+            {
+                "id": a.id,
+                "name": a.name,
+                "kind": a.kind,
+                "room_id": a.room,
+                "on": switches.on(a.id),
+                "switched_at": None,
+                **dict.fromkeys(figures),
+                "rated_litres_per_day": _r(a.rated_lpd),
+                "efficiency": a.efficiency,
+            }
+            for a in cfg.appliances
+        ],
+        "per_day": split,
+        "today": split,
+        "yesterday": None,
+        "month": {"from": None, "days": 0, "days_missing": 0, **split},
     }
 
 

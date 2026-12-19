@@ -35,7 +35,7 @@ class House:
             self.costs = Costs.restore(json.loads(json.dumps(self.costs.dump())))
         today = {**summary(s["day"] + 1, 0.0), "burner": {"metered": False}}
         oil = figures(
-            self.costs, tank, view, self.cfg, self.switches, today, history, now, now, NOZZLE
+            self.costs, tank, view, self.cfg, self.switches, today, history, now, now, NOZZLE, str
         )
         self.closed[n] = json.loads(json.dumps(oil))
 
@@ -195,6 +195,7 @@ def test_without_metering_only_the_tank_total_is_given():
         now,
         now + DAY_S / 2,
         None,
+        str,
     )
     assert oil["today"]["tank"]["litres"] == 3.8
     assert oil["today"]["boiler"]["litres"] is None

@@ -61,6 +61,7 @@ PERMISSIONS: dict[tuple[str, str], str] = {
     ("POST", "/api/v1/rooms/{room_id}/setpoint"): HOUSEHOLD,
     ("POST", "/api/v1/rooms/{room_id}/fire"): HOUSEHOLD,
     ("POST", "/api/v1/store/boost"): HOUSEHOLD,
+    ("POST", "/api/v1/appliances/{appliance_id}"): HOUSEHOLD,  # a range cooker off or on
     ("POST", "/api/v1/people/{person_id}/away"): HOUSEHOLD,
     ("POST", "/api/v1/people/{person_id}/home"): HOUSEHOLD,
     ("POST", "/api/v1/mode"): HOUSEHOLD,  # auto, frost or off: what a thermostat offers
@@ -74,6 +75,7 @@ PERMISSIONS: dict[tuple[str, str], str] = {
     ("POST", "/api/v1/ha/persons"): ADMIN,  # from Home Assistant
     ("POST", "/api/v1/outdoor"): ADMIN,  # from Home Assistant
     ("POST", "/api/v1/oil-tank"): ADMIN,  # from Home Assistant
+    ("POST", "/api/v1/oil-price"): ADMIN,  # from Home Assistant
     ("PUT", "/api/v1/settings/config"): ADMIN,
     ("DELETE", "/api/v1/settings/config"): ADMIN,
     ("DELETE", "/api/v1/settings/config/{target}"): ADMIN,

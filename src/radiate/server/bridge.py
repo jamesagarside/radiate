@@ -17,7 +17,7 @@ from typing import Any
 from urllib.parse import parse_qs
 
 from radiate.config.away import parse_local
-from radiate.config.site import HA_PERSON
+from radiate.config.site import CURRENCY, HA_PERSON, PRICE_MAX, PRICE_MIN
 from radiate.core import DemandMode, Mode
 from radiate.core.outdoor import OUTDOOR_MAX_C, OUTDOOR_MIN_C, plausible
 from radiate.core.types import RoomConfig, RoomRole
@@ -69,6 +69,12 @@ def person(rt: Runtime, person_id: str) -> str:
     if person_id not in rt.people:
         raise RequestError(404, "unknown person")
     return person_id
+
+
+def appliance(rt: Runtime, appliance_id: str) -> str:
+    if appliance_id not in {a.id for a in rt.cfg.tank.appliances}:
+        raise RequestError(404, "unknown appliance")
+    return appliance_id
 
 
 def _local_time(rt: Runtime, raw: Any, key: str) -> float:
@@ -207,6 +213,41 @@ def set_oil_tank(rt: Runtime, body: Any) -> dict:
         raise RequestError(400, f"source must be text of at most {OUTDOOR_SOURCE_MAX} characters")
     taken = rt.report_oil_tank(litres, measured_at, source or None)
     return {"ok": True, "taken": taken, "oil_tank": rt.oil_tank_view()}
+
+
+def set_oil_price(rt: Runtime, body: Any) -> dict:
+    """What a litre of oil costs, from Home Assistant (radiate.core.oil).
+
+    `{"price_per_litre": 1.08, "currency": "GBP", "source":
+    "input_number.oil_price_per_litre"}`. `currency` (optional) is `tank.currency` without
+    it. `{"price_per_litre": null}` goes back to `tank.price_per_litre`.
+    """
+    body = require_object(body)
+    if "price_per_litre" not in body:
+        raise RequestError(400, "price_per_litre is required: a number, or null to forget")
+    price, currency, source = (body.get(k) for k in ("price_per_litre", "currency", "source"))
+    if price is not None and (isinstance(price, bool) or not isinstance(price, (int, float))):
+        raise RequestError(400, "price_per_litre must be a number or null")
+    if price is not None and not PRICE_MIN <= price <= PRICE_MAX:
+        raise RequestError(400, f"price_per_litre must be between {PRICE_MIN} and {PRICE_MAX:g}")
+    if currency is not None and not (isinstance(currency, str) and CURRENCY.match(currency)):
+        raise RequestError(400, "currency must be a three-letter code such as GBP")
+    if source is not None and (not isinstance(source, str) or len(source) > OUTDOOR_SOURCE_MAX):
+        raise RequestError(400, f"source must be text of at most {OUTDOOR_SOURCE_MAX} characters")
+    rt.set_oil_price(price, currency, source or None)
+    return {"ok": True, "price": rt.oil_view()["price"]}
+
+
+def set_appliance(rt: Runtime, appliance_id: str, body: Any) -> dict:
+    """Say that an oil appliance such as a range cooker has been turned off or on:
+    `{"on": false}`. Radiate doesn't switch it. It counts the oil from now on."""
+    appliance(rt, appliance_id)
+    on = require_object(body).get("on")
+    if not isinstance(on, bool):
+        raise RequestError(400, "on is required: true or false")
+    rt.set_appliance(appliance_id, on)
+    found = next(a for a in rt.oil_view()["appliances"] if a["id"] == appliance_id)
+    return {"ok": True, "appliance": found}
 
 
 HA_PERSONS_MAX = 200
@@ -513,6 +554,10 @@ def handle(rt: Runtime, method: str, path: str, body: Any = None) -> dict:
             return set_outdoor(rt, body)
         if parts == ["oil-tank"]:
             return set_oil_tank(rt, body)
+        if parts == ["oil-price"]:
+            return set_oil_price(rt, body)
+        if len(parts) == 2 and parts[0] == "appliances":
+            return set_appliance(rt, parts[1], body)
         if len(parts) == 3 and parts[0] == "people":
             if parts[2] == "away":
                 return set_away(rt, parts[1], body)

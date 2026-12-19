@@ -60,6 +60,14 @@ class DailyHistory:
         if self.store is not None:
             self.store.put(HISTORY_KEY, {"version": HISTORY_VERSION, "days": self._days})
 
+    def add_oil(self, splits: Mapping[int, dict]) -> None:
+        """Keep what each appliance used and cost (`radiate.core.oil`) with its day."""
+        for d in self._days:
+            if d["day"] in splits:
+                d["oil"] = splits[d["day"]]
+        if self.store is not None and splits:
+            self.store.put(HISTORY_KEY, {"version": HISTORY_VERSION, "days": self._days})
+
     def days(self) -> list[dict]:
         return list(self._days)
 
