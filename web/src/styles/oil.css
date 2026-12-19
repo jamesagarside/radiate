@@ -1,0 +1,89 @@
+/* Oil view (#oil): the tank, what uses it, the level chart and deliveries. The boiler is
+   the brand colour (heat), other appliances neutral, and oil nothing explains the warning
+   colour, each beside its name. The chart is inline SVG drawn by oil-words.js, an ink line
+   with a pale area. Nothing in it animates. */
+
+.oil-view { display: grid; gap: var(--wa-space-l); min-width: 0; transition: opacity 200ms var(--radiate-ease-out); }
+body[data-auth="needed"] .oil-view { display: none; }
+.oil-headline { margin: 0; font-size: var(--wa-font-size-l); font-weight: var(--wa-font-weight-semibold); line-height: 1.3; font-variant-numeric: tabular-nums; max-width: 60ch; }
+.oil-notes { display: grid; gap: var(--wa-space-xs); }
+.oil-notes:not(:has(wa-callout)) { display: none; }
+
+.oil-cards { display: grid; gap: var(--wa-space-l); grid-template-columns: minmax(0, 1fr); align-items: start; }
+@media (min-width: 75rem) {
+  .oil-cards { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .oil-wide { grid-column: 1 / -1; }
+}
+.oil-cards wa-card { min-width: 0; }
+.oil-stack { display: grid; gap: var(--wa-space-m); min-width: 0; }
+.oil-stack p { margin: 0; }
+.oil-stats { padding-block-start: 0; border-block-start: 0; }
+.oil-stats .stat-value { font-size: var(--wa-font-size-xl); }
+.oil-full { --track-height: 0.5rem; --indicator-color: var(--wa-color-neutral-fill-loud); }
+.oil-use { font-variant-numeric: tabular-nums; }
+
+/* Shares of a day's oil: a bar whose parts have a gap, so colour isn't the only edge. */
+.oil-bar { display: flex; gap: 2px; height: 0.875rem; }
+.oil-bar span { min-width: 3px; flex-basis: 0; }
+.oil-bar span:first-child { border-start-start-radius: var(--wa-border-radius-s); border-end-start-radius: var(--wa-border-radius-s); }
+.oil-bar span:last-child { border-start-end-radius: var(--wa-border-radius-s); border-end-end-radius: var(--wa-border-radius-s); }
+.oil-key { flex: none; width: 0.75rem; height: 0.75rem; border-radius: var(--wa-border-radius-s); }
+.oil-bar [data-kind="boiler"], .oil-key[data-kind="boiler"] { background: var(--wa-color-brand-fill-loud); }
+.oil-bar [data-kind="appliance"], .oil-key[data-kind="appliance"] { background: var(--wa-color-neutral-border-loud); }
+.oil-bar [data-kind="unexplained"], .oil-key[data-kind="unexplained"] { background: var(--wa-color-warning-border-loud); }
+
+.oil-table { width: 100%; margin: 0; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.oil-table th, .oil-table td { padding: var(--wa-space-xs) 0 var(--wa-space-xs) var(--wa-space-s); text-align: end; vertical-align: top; border-block-end: var(--wa-border-width-s) solid var(--wa-color-surface-border); background: none; }
+.oil-table th:first-child { padding-inline-start: 0; text-align: start; font-weight: inherit; }
+.oil-table thead th { font-size: var(--wa-font-size-xs); font-weight: var(--wa-font-weight-semibold); color: var(--wa-color-text-quiet); vertical-align: bottom; }
+.oil-table td { white-space: nowrap; }
+.oil-name { display: flex; align-items: center; gap: var(--wa-space-2xs); font-weight: var(--wa-font-weight-semibold); overflow-wrap: anywhere; }
+.oil-basis { display: block; font-size: var(--wa-font-size-xs); font-weight: var(--wa-font-weight-normal); color: var(--wa-color-text-quiet); }
+.oil-litres { display: block; font-weight: var(--wa-font-weight-bold); }
+.oil-cost { display: block; font-size: var(--wa-font-size-s); }
+.oil-table tfoot tr > * { border-block-start: 2px solid var(--wa-color-text-normal); border-block-end: 0; }
+
+.oil-switches { display: grid; gap: var(--wa-space-m); padding-block-start: var(--wa-space-m); border-block-start: var(--wa-border-width-s) solid var(--wa-color-surface-border); }
+.oil-switch { display: grid; gap: var(--wa-space-2xs); }
+.oil-switch-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--wa-space-2xs) var(--wa-space-m); }
+.oil-switch-row wa-switch { font-weight: var(--wa-font-weight-semibold); }
+.oil-off-days { font-variant-numeric: tabular-nums; }
+@media (pointer: coarse) { .oil-switch-row wa-switch { min-height: 2.75rem; display: inline-flex; align-items: center; } }
+
+.oil-chart-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--wa-space-2xs) var(--wa-space-m); width: 100%; }
+.oil-chart-wrap { display: grid; gap: var(--wa-space-2xs); }
+.oil-chart { min-height: 190px; }
+.oil-svg { display: block; overflow: visible; }
+.oil-readout { margin: 0; min-height: 1.5em; font-variant-numeric: tabular-nums; }
+.oil-line { fill: none; stroke: var(--wa-color-text-normal); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.oil-area { fill: var(--wa-color-neutral-fill-quiet); }
+.oil-dot, .oil-point { fill: var(--wa-color-text-normal); }
+.oil-point { stroke: var(--wa-color-surface-default); stroke-width: 2; opacity: 0; }
+.oil-zero { stroke: var(--wa-color-text-quiet); stroke-width: 1; }
+.oil-grid { stroke: var(--wa-color-surface-border); stroke-width: 1; }
+.oil-tick, .oil-mark-text { fill: var(--wa-color-text-quiet); font-family: var(--wa-font-family-body); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.oil-mark-text { fill: var(--wa-color-text-normal); }
+.oil-mark { stroke: var(--wa-color-text-quiet); stroke-width: 1; stroke-dasharray: 3 3; }
+.oil-hit { fill: transparent; }
+.oil-cross { stroke: var(--wa-color-text-quiet); stroke-width: 1; opacity: 0; }
+.oil-slot { cursor: pointer; outline: none; }
+.oil-slot:focus-visible .oil-cross { stroke: var(--wa-color-focus); stroke-width: 2; opacity: 1; }
+.oil-slot:focus-visible .oil-point, .oil-slot:focus .oil-point { opacity: 1; }
+@media (hover: hover) and (pointer: fine) {
+  .oil-slot:hover .oil-cross, .oil-slot:hover .oil-point { opacity: 1; }
+}
+.oil-table-wrap { max-height: 22rem; overflow: auto; }
+.oil-day-table { width: 100%; margin: 0; font-size: var(--wa-font-size-s); font-variant-numeric: tabular-nums; }
+.oil-day-table td:nth-child(2), .oil-day-table th:nth-child(2) { text-align: end; }
+
+.oil-refills { margin: 0; padding: 0; list-style: none; display: grid; }
+.oil-refills li { margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--wa-space-3xs) var(--wa-space-m); padding: var(--wa-space-xs) 0; }
+.oil-refills li + li { border-block-start: var(--wa-border-width-s) solid var(--wa-color-surface-border); }
+.oil-refill-day { min-width: 6.5rem; }
+.oil-refill-levels { color: var(--wa-color-text-quiet); font-size: var(--wa-font-size-s); font-variant-numeric: tabular-nums; }
+
+@media (max-width: 40rem) {
+  .oil-table th, .oil-table td { padding-inline-start: var(--wa-space-2xs); }
+  .oil-table { font-size: var(--wa-font-size-s); }
+  .oil-cost { font-size: var(--wa-font-size-xs); }
+}

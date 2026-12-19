@@ -56,6 +56,7 @@
       <a href="#devices" class="view-tab" data-view="devices" data-drawer="close" hidden><wa-icon name="microchip" fixed-width></wa-icon><span>Devices</span><wa-badge class="view-count" id="devices-count" variant="warning" pill hidden></wa-badge></a>
       <a href="#suggestions" class="view-tab" data-view="suggestions" data-drawer="close" hidden><wa-icon name="lightbulb" fixed-width></wa-icon><span>Suggestions</span><wa-badge class="view-count" id="suggestions-count" variant="warning" pill hidden></wa-badge></a>
       <a href="#savings" class="view-tab" data-view="savings" data-drawer="close" hidden><wa-icon name="piggy-bank" fixed-width></wa-icon><span>Savings</span></a>
+      <a href="#oil" class="view-tab" data-view="oil" data-drawer="close" hidden><wa-icon name="droplet" fixed-width></wa-icon><span>Oil</span></a>
       <a href="#settings" class="view-tab" data-view="settings" data-drawer="close" hidden><wa-icon name="sliders" fixed-width></wa-icon><span>Settings</span></a>
       <a href="#data" class="view-tab" data-view="data" data-drawer="close" hidden><wa-icon name="table" fixed-width></wa-icon><span>Raw data</span></a>
       <a href="#guide" class="view-tab" data-view="guide" data-drawer="close"><wa-icon name="book-open" fixed-width></wa-icon><span>Guide</span></a>
@@ -195,9 +196,8 @@
                 <div class="ticks" aria-hidden="true"><span>−24 h</span><span>−18 h</span><span>−12 h</span><span>−6 h</span><span>now</span></div>
                 <p class="lane-key wa-caption-s wa-color-text-quiet" aria-hidden="true"><span class="key burns"></span>Burns <span class="key store"></span>Hot water</p>
               </div>
+              <dl class="stat-grid" id="burner-stats"></dl>
               <dl class="stat-grid">
-                <div><dt id="s-today-label">Burner today</dt><dd><span class="stat-value" id="s-today">–</span><span class="stat-sub" id="s-today-sub"></span></dd></div>
-                <div><dt>Starts, last hour</dt><dd><span class="stat-value" id="s-starts">–</span></dd></div>
                 <div><dt>Predicted burn</dt><dd><span class="stat-value" id="s-pred">–</span></dd></div>
                 <div><dt>Balance, yesterday</dt><dd><span class="stat-value" id="s-balance">–</span><span class="stat-sub" id="s-balance-sub"></span></dd></div>
                 <div><dt>Supply factor</dt><dd><span class="stat-value" id="s-supply">–</span></dd></div>
@@ -206,6 +206,7 @@
           </wa-card>
           <div class="wa-stack wa-gap-s">
             <wa-card class="hm-plan" id="hm-plan" hidden></wa-card>
+            <p class="savings-line" id="oil-line" hidden><wa-icon name="droplet"></wa-icon> <a href="#oil" id="oil-line-link"></a></p>
             <p class="savings-line" id="savings-line" hidden><wa-icon name="piggy-bank"></wa-icon> <a href="#savings" id="savings-line-link"></a></p>
           </div>
         </div>
@@ -398,6 +399,51 @@
               <ul class="sv-rooms" id="savings-rooms"></ul>
             </wa-card>
           </div>
+        </div>
+      </section>
+
+      <section class="oil-view" id="oil" aria-labelledby="oil-h" hidden>
+        <div class="view-head">
+          <h1 class="wa-heading-xl" id="oil-h" tabindex="-1">Oil</h1>
+          <p class="oil-headline" id="oil-headline" aria-live="polite">Loading the oil figures…</p>
+          <p class="view-lead" id="oil-detail" hidden></p>
+          <p class="help-line"><a href="#guide/oil">How oil figures are worked out</a></p>
+        </div>
+        <div class="oil-notes" id="oil-notes"></div>
+        <div class="oil-cards">
+          <wa-card aria-labelledby="oil-level-h">
+            <h2 slot="header" class="wa-heading-m" id="oil-level-h">Oil left</h2>
+            <div class="oil-stack" id="oil-level"></div>
+          </wa-card>
+          <wa-card aria-labelledby="oil-refills-h">
+            <h2 slot="header" class="wa-heading-m" id="oil-refills-h">Deliveries</h2>
+            <div class="oil-stack" id="oil-refills"></div>
+          </wa-card>
+          <wa-card class="oil-wide" aria-labelledby="oil-uses-h">
+            <h2 slot="header" class="wa-heading-m" id="oil-uses-h">What uses it</h2>
+            <div class="oil-stack" id="oil-uses"></div>
+          </wa-card>
+          <wa-card class="oil-wide" aria-labelledby="oil-chart-h">
+            <div slot="header" class="oil-chart-head">
+              <h2 class="wa-heading-m" id="oil-chart-h">Level over the last 60 days</h2>
+              <wa-switch size="s" id="oil-table-toggle" aria-controls="oil-table-wrap" hidden>Show as table</wa-switch>
+            </div>
+            <div class="oil-stack">
+              <div class="oil-chart-wrap" id="oil-chart-wrap" hidden>
+                <div class="oil-chart" id="oil-chart" role="group"></div>
+                <p class="oil-readout" id="oil-readout"></p>
+                <p class="help-line">Measured by the tank sensor, averaged over each day. The line breaks at a delivery, and on days without enough readings.</p>
+              </div>
+              <p class="empty-note" id="oil-chart-empty">Loading the daily levels…</p>
+              <div class="oil-table-wrap" id="oil-table-wrap" tabindex="0" role="region" aria-label="Level by day" hidden>
+                <table class="oil-day-table">
+                  <caption class="wa-visually-hidden">The tank's level each day, oldest first</caption>
+                  <thead><tr><th scope="col">Day</th><th scope="col">Level (L)</th><th scope="col">Note</th></tr></thead>
+                  <tbody id="oil-table-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </wa-card>
         </div>
       </section>
 
