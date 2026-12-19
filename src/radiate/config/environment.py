@@ -8,6 +8,7 @@ never appears in a message: `Hider` puts the variable's name in its place.
 
 from __future__ import annotations
 
+import copy
 import logging
 import re
 from collections.abc import Callable, Iterator, Mapping
@@ -19,6 +20,9 @@ NAME = re.compile(r"\$\{([A-Z0-9_]+)\}")
 # Values shorter than this are left in free text such as a log line, where hiding every
 # "1" would garble it. A problem at the setting itself hides a value of any length.
 HIDE_FROM_LENGTH = 4
+# Shorter than this a value can be an ordinary word, such as a user called "radiate". It is
+# found only in the same case, so that "Radiate" at the start of a sentence stays.
+ANY_CASE_FROM_LENGTH = 8
 
 # Problems that say what a setting takes and repeat nothing it holds.
 _REPEATS_NOTHING = re.compile(
@@ -78,53 +82,113 @@ def _within(path: str, parent: str) -> bool:
     return path == parent or path.startswith((f"{parent}.", f"{parent}["))
 
 
+# Where a value can start and end in text: not in the middle of a word. An escape such as
+# `%3D` or `\\n` ends in a letter or a digit, and isn't part of the word after it.
+_BEFORE = r"(?:(?<!\w)|(?<=%[0-9A-Fa-f]{2})|(?<=\\[abfnrtv]))"
+_AFTER = r"(?!\w)"
+
+
 class Hider:
     """Keeps the values a house file took from the environment out of text."""
 
-    def __init__(self, taken: list[tuple[str, list[str]]], values: dict[str, str]) -> None:
-        self.taken = taken  # (path, variable names)
-        forms = {
-            form: name
-            for name, value in values.items()
-            for form in (value, value.strip(), value.strip().rstrip("/"), repr(value)[1:-1])
-            if len(form) >= HIDE_FROM_LENGTH
-        }
-        self._forms = {form.lower(): name for form, name in forms.items()}
-        # The longest first, so one value inside another leaves nothing behind.
-        longest = sorted(self._forms, key=len, reverse=True)
-        self._any = re.compile("|".join(map(re.escape, longest)), re.IGNORECASE)
+    def __init__(self, raw: Any, env: Mapping[str, str]) -> None:
+        texts = list(_texts(raw))
+        self.taken = [(path, names(text)) for path, text in texts]  # (path, variable names)
+        self._keys = {str(k).lower() for k in _keys(raw)}
+        forms: dict[str, str] = {}  # what to look for -> what to put in its place
+        for _, text in texts:
+            # A text that is more than one variable is hidden whole as well, as `x${NAME}y`
+            # leaves the value in the middle of a word.
+            for part in (text, *(f"${{{n}}}" for n in names(text))):
+                value = NAME.sub(lambda m: env.get(m.group(1), ""), part)
+                for form in (value, value.strip(), value.strip().rstrip("/"), repr(value)[1:-1]):
+                    if len(form) >= HIDE_FROM_LENGTH and not NAME.fullmatch(form):
+                        forms[form] = part
+        self._exact = forms
+        self._any_case = {f.lower(): part for f, part in forms.items()}
+        # The longest first, so one value inside another leaves nothing behind. Before them
+        # all come what stays: a `${NAME}` already in the text, and the path of a setting,
+        # such as `mqtt.host` when the host is called `mqtt`.
+        key = "|".join(map(re.escape, sorted(self._keys, key=len, reverse=True)))
+        self._stays = re.compile(
+            rf"{NAME.pattern}|(?<![\w.])(?:{key})(?:\[\d+\])*(?:\.(?:{key})(?:\[\d+\])*)+(?![\w.])"
+        )
+        longest = sorted(forms, key=len, reverse=True)
+        self._any = re.compile("|".join([self._stays.pattern, *map(_token, longest)]))
 
     @classmethod
     def of(cls, raw: Any, env: Mapping[str, str]) -> Hider:
         """For the house file `raw`, as read."""
-        taken = [(path, names(text)) for path, text in _texts(raw)]
-        return cls(taken, {n: env[n] for _, found in taken for n in found if n in env})
+        return cls(raw, env)
 
     def text(self, text: str) -> str:
-        """`text` with each value replaced by its variable's name."""
-        if not self._forms:
-            return text
-        return self._any.sub(lambda m: f"${{{self._forms[m.group().lower()]}}}", text)
+        """`text` with each value replaced by its variable's name. A value counts where it
+        stands as a whole word, so that `mqtt` doesn't change `zigbee2mqtt`."""
+
+        def one(m: re.Match) -> str:
+            it = m.group()
+            hidden = self._exact.get(it) or self._any_case.get(it.lower())
+            return it if hidden is None or self._stays.fullmatch(it) else hidden
+
+        return self._any.sub(one, text) if self._exact else text
 
     def problem(self, text: str) -> str:
         """A parser's problem, "path: message". One about a setting that takes a variable
         can repeat a part of its value, so it keeps only a message that repeats nothing."""
         path, sep, message = text.partition(": ")
+        if not sep:
+            return self.text(text)
         about = [
             n for p, found in self.taken if _within(p, path) or _within(path, p) for n in found
         ]
-        if sep and about and not _REPEATS_NOTHING.match(message):
+        if about and not _REPEATS_NOTHING.match(message):
             used = ", ".join(f"${{{n}}}" for n in dict.fromkeys(about))
-            text = f"{path}: not valid with the value of {used}"
-        return self.text(text)
+            message = f"not valid with the value of {used}"
+        # The names of settings are never values, though an ID in the path can be.
+        path = "".join(
+            p if p.lower() in self._keys else self.text(p) for p in re.split(r"([.\[\]])", path)
+        )
+        return f"{path}: {self.text(message)}"
+
+
+def _token(form: str) -> str:
+    """A pattern for a value on its own. One of a length that isn't an ordinary word is found
+    in either case, as a host name can come back in the other."""
+    pattern = re.escape(form)
+    if len(form) >= ANY_CASE_FROM_LENGTH:
+        pattern = f"(?i:{pattern})"
+    start = _BEFORE if re.match(r"\w", form[0]) else ""
+    return start + pattern + (_AFTER if re.match(r"\w", form[-1]) else "")
+
+
+def _keys(raw: Any) -> Iterator[Any]:
+    """The names of the settings in a house file."""
+    for v in raw.values() if isinstance(raw, dict) else raw if isinstance(raw, list) else ():
+        yield from _keys(v)
+    if isinstance(raw, dict):
+        yield from raw
 
 
 class HidingFormatter(logging.Formatter):
-    """Another formatter's log lines, tracebacks included, without the values."""
+    """Another formatter's log lines without the values. They are hidden in the message and
+    in an exception's text. The logger's name and the files of a traceback are Radiate's own
+    words, and stay."""
 
     def __init__(self, inner: logging.Formatter, hider: Hider) -> None:
         super().__init__()
         self.inner, self.hider = inner, hider
 
     def format(self, record: logging.LogRecord) -> str:
-        return self.hider.text(self.inner.format(record))
+        said = copy.copy(record)
+        said.msg, said.args = self.hider.text(record.getMessage()), None
+        text = record.exc_text
+        if record.exc_info and not text:
+            text = self.inner.formatException(record.exc_info)
+        if text:
+            said.exc_text = "\n".join(
+                line if line.lstrip(" |").startswith('File "') else self.hider.text(line)
+                for line in text.split("\n")
+            )
+        if record.stack_info:
+            said.stack_info = self.hider.text(record.stack_info)
+        return self.inner.format(said)

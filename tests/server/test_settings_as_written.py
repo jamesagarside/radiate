@@ -269,6 +269,67 @@ def test_short_values_do_not_garble_the_log():
     assert Hider.of({"a": TEXT}, {"SOME_SECRET": "1"}).text("11 of 12") == "11 of 12"
 
 
+SHORT = {"MQTT_USER": "radiate", "MQTT_HOST": "mqtt", "MQTT_PORT": "1883"}
+BROKER = {
+    "mqtt": {"host": "${MQTT_HOST}", "port": "${MQTT_PORT}", "username": "${MQTT_USER}"},
+    "url": "mqtt://${MQTT_USER}x:${MQTT_PORT}",
+}
+
+
+def test_ordinary_values_do_not_garble_the_log():
+    """A value that is also a common word is hidden where it stands alone, and nowhere else."""
+    formatter = HidingFormatter(
+        logging.Formatter("%(levelname)s %(name)s: %(message)s"), Hider.of(BROKER, SHORT)
+    )
+
+    def line(message: str, error: BaseException | None = None) -> str:
+        info = (type(error), error, error.__traceback__) if error else None
+        args = ("radiate.server.runtime", logging.INFO, "", 1, message, (), info)
+        return formatter.format(logging.LogRecord(*args))
+
+    assert line("connected to mqtt:1883 as radiate") == (
+        "INFO radiate.server.runtime: connected to ${MQTT_HOST}:${MQTT_PORT} as ${MQTT_USER}"
+    )
+    for text in ("Radiate's radiators, zigbee2mqtt and mqtt_host", "118830 readings"):
+        assert line(text) == f"INFO radiate.server.runtime: {text}"
+    try:
+        raise OSError("cannot reach mqtt")
+    except OSError as err:
+        text = line("failed", err)
+    assert text.endswith("OSError: cannot reach ${MQTT_HOST}")
+    assert f'File "{__file__}"' in text
+
+
+def test_a_replacement_is_not_looked_through_again():
+    values = {"A_NAME": "B_NAME", "B_NAME": "A_NAME", "C_NAME": "NAME"}
+    hider = Hider.of([f"${{{n}}}" for n in values], values)
+    once = hider.text("A_NAME then B_NAME, ${C_NAME}")
+    assert once == "${B_NAME} then ${A_NAME}, ${C_NAME}"
+    assert Hider.of(BROKER, SHORT).text("${MQTT_HOST} mqtt") == "${MQTT_HOST} ${MQTT_HOST}"
+
+
+def test_a_problem_names_the_setting_and_the_variable():
+    hider = Hider.of(BROKER, SHORT)
+    said = hider.problem("mqtt.host: unknown host 'mqtt'")
+    assert said == "mqtt.host: not valid with the value of ${MQTT_HOST}"
+    assert hider.text(said) == said
+    assert hider.problem("mqtt.port: must be a whole number") == (
+        "mqtt.port: must be a whole number"
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://user:{0}@host", "a/{0}/b", "x-{0}-y", "'{0}'", "{0}.example", "url%3D{0}%26",
+        "line\\n{0}\\n", "prefix{0}suffix",
+    ],
+)  # fmt: skip
+def test_a_secret_is_hidden_wherever_it_is_a_token_or_the_file_put_it(text):
+    raw = {"a": TEXT, "b": "prefix${SOME_SECRET}suffix"}
+    assert SECRET not in Hider.of(raw, {"SOME_SECRET": SECRET}).text(text.format(SECRET))
+
+
 def test_the_exports_status_hides_it():
     from radiate.config.export import parse_export
 
