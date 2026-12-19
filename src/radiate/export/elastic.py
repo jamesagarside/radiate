@@ -139,6 +139,10 @@ def daily_doc(summary: dict, house_id: str, ts: datetime, estimate: dict | None 
     if "relay_hours" in summary:
         doc["boiler"]["relay_hours"] = summary["relay_hours"]
         doc["boiler"]["litres_relay"] = summary.get("litres_relay")
+    # Added in 1.3.0: the seconds the relay went unread, and unmetered relay time counted.
+    for key in ("relay_unread_s", "fallback_s"):
+        if key in summary:
+            doc["boiler"][key] = summary[key]
     if isinstance(summary.get("burner"), dict):
         doc["boiler"]["burner"] = dict(summary["burner"])
     doc["balance"] = dict(summary["balance"])
@@ -319,6 +323,11 @@ def index_templates() -> dict[str, dict]:
                                 "boiler.burner.store_hours": {"type": "float"},
                                 "boiler.burner.store_starts": {"type": "short"},
                                 "boiler.burner.store_litres": {"type": "float"},
+                                "boiler.burner.starts": {"type": "short"},
+                                "boiler.burner.max_starts_in_hour": {"type": "short"},
+                                "boiler.burner.starts_per_relay_hour": {"type": "float"},
+                                "boiler.relay_unread_s": {"type": "integer"},
+                                "boiler.fallback_s": {"type": "integer"},
                                 "boiler.burns.count": {"type": "short"},
                                 "boiler.burns.mean_min": {"type": "float"},
                                 "boiler.burns.min_min": {"type": "float"},
