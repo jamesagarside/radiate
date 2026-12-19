@@ -335,17 +335,18 @@ def drive_on_room_sensors(bed_rise: Callable[[int], float], cycles: int, start: 
     for m in range(start * CYCLE, (start + cycles) * CYCLE):
         c = m % CYCLE
         part = min(1.0, max(0, c - 8) / 40)
+        if c >= 60:
+            part = (CYCLE - c) / (CYCLE - 60)  # cooling back, with the setpoint down
         temps = {rid: 17.0 + part for rid in ROOMS}
         temps["bed"] = 17.0 + part * bed_rise(m // CYCLE)
-        if c >= 60:
-            temps = {rid: 21.0 for rid in ROOMS}
+        setpoint = 20.0 if c < 60 else 12.0
         rooms = {
             rid: RoomInput(
                 temperature=t,
                 trv_temperature=t,
                 trv_on_room_sensor=True,
-                setpoint=20.0,
-                trv_heating=t < 20.0,
+                setpoint=setpoint,
+                trv_heating=t < setpoint,
             )
             for rid, t in temps.items()
         }
@@ -355,12 +356,15 @@ def drive_on_room_sensors(bed_rise: Callable[[int], float], cycles: int, start: 
 
 
 def test_trv_on_the_room_sensor_is_flagged_and_cleared_by_the_rooms_own_rise():
-    st, acts = drive_on_room_sensors(lambda _c: 0.0, 2)
-    assert stuck_alerts(acts) == set() and st.rooms["bed"].valve.misses == 2
-    st, acts = drive_on_room_sensors(lambda _c: 0.0, 1, start=2, st=st)
-    assert stuck_alerts(acts) == {"bed"}  # the others, on the same kind of TRV, are not
-    # The valve is freed: the next burn warms the room, and the alert goes by itself.
+    st, acts = drive_on_room_sensors(lambda _c: 0.0, 3)
+    # The third burn is judged as it ends, with the relay off.
+    assert st.rooms["bed"].valve.misses == 3 and stuck_alerts(acts) == {"bed"}
+    # The valve is freed. The model has learned that this radiator does nothing, so it calls
+    # the warmth unexplained, which could be the sun: three such burns clear the alert.
     st, acts = drive_on_room_sensors(lambda _c: 0.8, 1, start=3, st=st)
+    assert st.rooms["bed"].dist.learning_blocked(4 * CYCLE * 60.0 - 60) == "unexplained_heat"
+    assert stuck_alerts(acts) == {"bed"}
+    st, acts = drive_on_room_sensors(lambda _c: 0.8, 2, start=4, st=st)
     assert stuck_alerts(acts) == set()
     assert not st.rooms["bed"].valve.untrusted and st.rooms["bed"].valve.misses == 0
 
@@ -374,14 +378,52 @@ def test_a_small_room_rise_is_no_verdict_either_way():
     assert stuck_alerts(acts) == {"bed"}  # and not proof that it works
 
 
-def test_sun_on_a_room_that_is_not_calling_does_not_clear_the_flag():
-    v = ValveCheck(misses=3, untrusted=True)
-    for m in range(60):
-        v.observe(60.0, flowing=True, eligible=False, offset=0.0, room=17.0 + m * 0.05)
+def room_burn(v: ValveCheck, rise_kph: float, minutes: int = 120, **kw) -> None:
+    """One burn seen by a TRV on the room sensor, then the relay off."""
+    args = {"eligible": True, "other_heat": False, "others": True} | kw
+    others = args.pop("others")
+    blocked = args.pop("blocked", False)
+    for m in range(minutes):
+        room = None if blocked else 17.0 + rise_kph * m / 60
+        v.observe_room(60.0, flowing=True, room=room, **args)
+        v.judge_room(others)
+    v.observe_room(60.0, flowing=False, room=17.0, **args)
+    v.judge_room(others)
+
+
+def test_only_a_quick_rise_while_the_room_calls_clears_the_flag():
+    def flagged() -> ValveCheck:
+        return ValveCheck(misses=3, untrusted=True)
+
+    v = flagged()
+    room_burn(v, 0.2, minutes=300)  # 1 K over five hours: the house around it warming
     assert v.untrusted
-    for m in range(60):
-        v.observe(60.0, flowing=True, eligible=True, offset=0.0, room=17.0 + m * 0.05)
+    room_burn(v, 2.0, eligible=False)  # not calling
+    assert v.untrusted
+    room_burn(v, 2.0, blocked=True)  # a shower or a window
+    assert v.untrusted
+    room_burn(v, 2.0)
+    assert not v.untrusted and v.misses == 0
+
+
+def test_a_room_with_its_own_heat_source_needs_three_warm_burns():
+    v = ValveCheck(misses=3, untrusted=True)
+    room_burn(v, 2.0, other_heat=True)
+    room_burn(v, 2.0, other_heat=True)
+    assert v.untrusted  # an open fire or a range cooker could do that
+    room_burn(v, 2.0, other_heat=True)
     assert not v.untrusted
+
+
+def test_a_cold_room_is_no_miss_when_the_others_stay_cold_too():
+    v = ValveCheck()
+    for _ in range(4):
+        room_burn(v, 0.0, others=False)
+    assert v.misses == 0
+    room_burn(v, 0.0, minutes=30)  # nor is a burn too short to tell
+    assert v.misses == 0
+    room_burn(v, 0.0, minutes=45)
+    assert v.misses == 1
 
 
 def leak_burns(leaking: bool) -> Temps:

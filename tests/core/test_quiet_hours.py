@@ -295,15 +295,16 @@ def quick_room() -> EngineState:
 def test_a_warm_up_quiet_hours_held_back_fires_when_its_period_begins():
     # 1 K short is inside the solo threshold (1.5 K), so without the warm-up the room
     # waited for others to join: on the reference install, through the whole window.
-    st, out = run(4 * 60, 3 * 60, window(17.0), ECO, st=quick_room())
+    st, out = run(4 * 60, 130, window(17.0), ECO, st=quick_room())
     by_minute = dict(out)
     assert not any(a.heating_relay for m, a in out if m < WARM_FROM)
     assert by_minute[WARM_FROM + 5].heating_relay
     assert st.rooms["bed"].late and st.rooms["bed"].calling
     # Once warm, the right to fire is used up: a small dip later is pooled again.
-    decide(ECO, snap(3 * 3600.0, 7 * 60, window(18.1)(7 * 60), ECO, relay=True), st)
-    st.rooms["bed"].est.theta[0] = 6.0  # three hours of burn with no warming lowered it
-    _, out = run(7 * 60 + 1, 60, window(17.4), ECO, st=st, t0=3 * 3600.0 + 60)
+    then = 6 * 60 + 10
+    decide(ECO, snap(130 * 60.0, then, window(18.1)(then), ECO, relay=True), st)
+    st.rooms["bed"].est.theta[0] = 6.0  # a burn with no warming lowered it
+    _, out = run(then + 1, 60, window(17.4), ECO, st=st, t0=131 * 60.0)
     acts = out[-1][1]
     assert st.rooms["bed"].warm_up_to is None and not st.rooms["bed"].late
     assert any(r.code == "demand.pooled" for r in acts.reasons)
@@ -324,3 +325,61 @@ def test_a_warm_up_is_dropped_when_the_setpoint_never_rises():
     }
     decide(ECO, snap(3600.0, WARM_FROM, away, ECO), st)
     assert st.rooms["bed"].warm_up_to is None
+
+
+def test_a_held_warm_up_says_why_the_boiler_fires_for_one_room():
+    _, out = run(5 * 60, 90, window(17.0), ECO, st=quick_room())
+    late = [(m, r) for m, a in out for r in a.reasons if r.code == "demand.late"]
+    assert [(m, r.room_id) for m, r in late] == [(WARM_FROM, "bed")]  # once, as it starts
+    assert late[0][1].values == {"temperature_c": 17.0, "target_c": 18.0}
+
+
+def test_a_held_warm_up_that_gets_nowhere_is_given_up():
+    # Half a degree short for good: the boiler stops, rather than burn until the evening.
+    # The room still calls, and takes heat when others start a burn.
+    st, out = run(5 * 60, 10 * 60, window(17.5), ECO, st=quick_room())
+    burning = [m for m, a in out if a.heating_relay]
+    assert burning[0] <= WARM_FROM + 5 and burning[-1] < WARM_FROM + 3 * 60
+    assert burning == list(range(burning[0], burning[-1] + 1))  # one burn, not several
+    assert st.rooms["bed"].calling and not st.rooms["bed"].late
+
+
+def test_a_slow_room_out_of_time_still_counts_as_shared_demand():
+    # At 1.5 K an hour the same half degree is worth a burn by the ordinary rules, so
+    # running out of time changes nothing: a cold house is still heated.
+    st, out = run(5 * 60, 5 * 60, window(17.5), ECO, st=EngineState.new(ECO))
+    assert out[-1][1].heating_relay and not st.rooms["bed"].gave_up
+
+
+def test_a_room_with_a_stuck_valve_gets_no_held_warm_up():
+    st = quick_room()
+    st.rooms["bed"].valve.untrusted = True
+    st, out = run(5 * 60, 3 * 60, window(17.0), ECO, st=st)
+    assert not any(a.heating_relay for _, a in out)
+
+
+def test_a_setback_room_gets_no_held_warm_up():
+    # Night 12 °C steps to unused 14 °C as quiet hours end. A room not in use takes heat
+    # only when the boiler is already on (spec 5.8); it used to start a burn every 20 min.
+    def rooms(minute: int) -> dict:
+        begun = WARM_FROM <= minute < 22 * 60
+        left = (WARM_FROM - minute) % 1440 * 60.0
+        nxt = {} if begun else {"next_setpoint": 14.0, "next_setpoint_in_s": left}
+        setback = RoomUse.SETBACK
+        return {
+            "bed": room(13.4, setpoint=14.0 if begun else 12.0, use=setback, **nxt),
+            "loo": RoomInput(trv_temperature=21.0, setpoint=12.0, use=setback),
+        }
+
+    st, out = run(4 * 60, 6 * 60, rooms, ECO, st=quick_room())
+    assert st.rooms["bed"].calling and not st.rooms["bed"].late
+    assert not any(a.heating_relay for _, a in out)
+
+
+def test_a_room_that_gave_up_still_holds_the_damp_floor_at_night():
+    # Giving up is about one setpoint. At night the same room, below 12 °C, counts again.
+    st, _ = run(5 * 60, 10 * 60, window(17.5), ECO, st=quick_room())
+    assert st.rooms["bed"].gave_up
+    _, out = run(23 * 60, 30, window(11.6), ECO, st=st, t0=10 * 3600.0)
+    assert not st.rooms["bed"].gave_up
+    assert any(a.heating_relay for _, a in out)

@@ -150,6 +150,22 @@ def test_seized_valve_is_flagged():
     assert "boiler.no_heat" not in r.first_alert_s
 
 
+@pytest.mark.parametrize("room", ["bedroom_1", "bedroom_2", "kitchen"])
+def test_seized_valve_is_flagged_with_trvs_on_the_room_sensor(room):
+    # Every TRV repeats its room sensor, so only the room can show its radiator is cold.
+    # The flag stays: the house warming around the room, or the range cooker in the
+    # kitchen, is not the radiator.
+    r = run("radiate", 5, 2, 1, seized_valves=frozenset({room}), room_sensor_trvs=True)
+    assert r.stuck_min == {room: 3 * 1440}
+    assert r.first_alert_s["valve.stuck"] < 2 * 86400
+
+
+@pytest.mark.parametrize("outdoor", [4.0, -3.0])
+def test_no_healthy_valve_is_flagged_with_trvs_on_the_room_sensor(outdoor):
+    r = run("radiate", 5, 2, 1, outdoor_mean=outdoor, room_sensor_trvs=True)
+    assert "valve.stuck" not in r.first_alert_s
+
+
 @pytest.mark.parametrize("seed", SEEDS)
 def test_leaking_valve_is_flagged(seed):
     # The dining valve lets a fifth of its full flow past when shut.
@@ -178,3 +194,15 @@ def test_crash_falls_back_safely(runs):
     r = run("radiate", 5, 2, 1, crash_at_s=2.5 * 86400)
     assert r.comfort_deficit_kh <= 1.1 * baseline.comfort_deficit_kh
     assert r.min_burn_violations == 0
+
+
+def test_crash_in_quiet_hours_leaves_the_valves_low():
+    # The known cost of ADR-0010. Radiate dies at 02:00 with every valve held in `heat` at
+    # the damp floor, below its 16 °C night setpoint. The valves stay there for good, so
+    # the rooms fall well below what a midday crash leaves, but not to frost.
+    cfg = dataclasses.replace(house_config(), quiet_hours=(22 * 60 + 30, 6 * 60))
+    held = run("radiate", 5, 2, 1, cfg=cfg, crash_at_s=2 * 86400 + 2 * 3600)
+    on_schedule = run("radiate", 5, 2, 1, cfg=cfg, crash_at_s=2.5 * 86400)
+    assert held.comfort_deficit_kh > 2 * on_schedule.comfort_deficit_kh
+    assert min(held.room_min_c.values()) > cfg.boiler.frost_c
+    assert held.min_burn_violations == 0

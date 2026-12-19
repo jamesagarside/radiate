@@ -22,6 +22,7 @@ from .health import (
     MAX_TICK_S,
     NO_HEAT_MESSAGE,
     ROOM_RISE_KPH,
+    STUCK_AFTER_S,
     NoHeat,
     ShortCycle,
     ValveCheck,
@@ -84,6 +85,10 @@ PREHEAT_MAX_S = 3 * 3600
 # 3 h let rooms in use arrive late, 3.5 h started more burns.
 PREHEAT_USE_MAX_S = 3.25 * 3600
 PREHEAT_MARGIN = 1.2
+# A warm-up its warm period overtook may fire the boiler for this many times the time
+# optimum start would allow, at most LATE_MAX_S.
+LATE_MARGIN = 2.0
+LATE_MAX_S = 3 * 3600
 PREHEAT_OPEN_SHARE = 0.8  # share of radiators optimum start assumes open at once
 INTERNAL_SENSOR_MAX_CONFIDENCE = 0.5  # spec 4.6: the TRV sits beside the radiator
 LOCKSHIELD_DECAY = 0.9995  # per firing sample: half-life of about 23 hours of firing
@@ -97,6 +102,9 @@ _SINK_RANK = {None: 0, RoomUse.IN_USE: 0, RoomUse.OCCASIONAL: 1, RoomUse.SETBACK
 # Not `unexplained_heat`: the check compares the TRV with the room, which sun or guests
 # warm together, and a strong leak itself raises `unexplained_heat`.
 LEAK_BLIND_GATES = frozenset({"fire", "fire_holdoff", "window", "shower", "cooker_spike"})
+# Disturbances the room model infers: heat it can't explain. A seized radiator teaches it
+# that the radiator does nothing, so these also fire when the valve is freed.
+MODEL_GATES = frozenset({"unexplained_heat", "cooker_spike"})
 # The TRV disagrees (spec 7, fail warm): a calling room whose TRV stays idle while heat
 # flows, usually because the TRV compares with its own sensor beside the radiator. Its
 # setpoint steps up within a limit, and an alert says so.
@@ -161,9 +169,15 @@ class RoomState:
     target: float = 18.0  # effective target this tick (schedule, mode, optimum start)
     preheating: bool = False
     # Optimum start had a warm-up due to this setpoint and the room has not reached it.
-    # `late`: its warm period has begun, and the room finishes the warm-up (spec 6).
+    # `late`: its warm period has begun, and the room finishes the warm-up (spec 6), until
+    # `late_until`. `gave_up`: it ran out of time, so it keeps the burner on only if the
+    # ordinary rules would have started a burn, with its gain as it was then (`late_gain`:
+    # a burn that gets nowhere lowers the gain, which would count as more demand).
     warm_up_to: float | None = None
     late: bool = False
+    late_until: float | None = None
+    late_gain: float = 0.0
+    gave_up: bool = False
     deadline_s: float | None = None
     closed_since: float | None = None  # radiator receiving no heat since
     slope: float | None = None
@@ -549,13 +563,15 @@ def decide(cfg: HouseConfig, snap: Snapshot, st: EngineState) -> Actions:
         fallback = _on_trv_fallback(rc, rs)
         if fallback:
             target = min(target, bcfg.damp_floor_c)
+        if rs.last_setpoint is None or abs(target - rs.last_setpoint) > 0.05:
+            rs.gave_up = False  # a room gives up on one setpoint only
         rs.preheating = rs.late = False
         rs.deadline_s = None
         quiet = snap.mode is Mode.AUTO and _quiet(snap, inp)
         rs.quiet = _quiet(snap, inp)  # in any mode: no heat sink, valve held
         if snap.mode is Mode.AUTO and temp is not None and not rs.dist.fire and not fallback:
             due = _preheat_due(cfg, rs, inp, temp, out, eco)
-            _track_warm_up(rs, inp, temp, due, _hysteresis_k(cfg, rc))
+            _track_warm_up(cfg, rc, rs, inp, temp, out, due, now)
             if quiet:
                 # Quiet hours (spec 5.10): would this room be heating now without them?
                 # Optimum start waits for their end, so it never starts during them.
@@ -567,9 +583,10 @@ def decide(cfg: HouseConfig, snap: Snapshot, st: EngineState) -> Actions:
                 rs.preheating = True
                 rs.deadline_s = inp.next_setpoint_in_s
             else:
-                rs.late = rs.warm_up_to is not None
+                # A setback room takes heat only when the boiler is on (spec 5.8).
+                rs.late = rs.warm_up_to is not None and not (eco and inp.use is RoomUse.SETBACK)
         else:
-            rs.warm_up_to = None
+            rs.warm_up_to = rs.late_until = None
         rs.target = target
 
         if rs.last_setpoint is None or abs(target - rs.last_setpoint) > 0.05:
@@ -637,20 +654,31 @@ def decide(cfg: HouseConfig, snap: Snapshot, st: EngineState) -> Actions:
         drive_target = st.supply * u
         rs.drive += (drive_target - rs.drive) * (1.0 - math.exp(-dt / RADIATOR_TAU_S))
         # Stuck valve (spec 7): calling, valve open, TRV heating, flow, but no warming.
-        rs.valve.observe(
-            min(dt, MAX_TICK_S),
-            flowing=relay_flow,
-            eligible=rs.calling
+        called = (
+            rs.calling
             and inp.trv_available
             and inp.trv_heating is True
             and opening >= cfg.opening_floor
-            and not rs.dist.fire,
-            offset=trv_now.get(rc.id),
-            # A TRV on the room sensor repeats the room: judge the room's own rise.
-            room=inp.temperature
-            if inp.trv_on_room_sensor and _room_sensor_fresh(rc, inp)
-            else None,
+            and not rs.dist.fire
         )
+        if inp.trv_on_room_sensor and rc.role is RoomRole.NORMAL:
+            # The TRV repeats the room sensor: judge the room's own rise.
+            disturbed = rs.dist.learning_blocked(now)
+            steady = _room_sensor_fresh(rc, inp) and disturbed in (None, *MODEL_GATES)
+            rs.valve.observe_room(
+                min(dt, MAX_TICK_S),
+                flowing=relay_flow,
+                eligible=called,
+                room=inp.temperature if steady else None,
+                other_heat=rc.heat_source is not None or disturbed in MODEL_GATES,
+            )
+        else:
+            rs.valve.observe(
+                min(dt, MAX_TICK_S),
+                flowing=relay_flow,
+                eligible=called,
+                offset=trv_now.get(rc.id),
+            )
         # Leaking valve (spec 7, "rise with valve closed"): the radiator warms while the
         # valve should be shut. Needs a fresh room sensor to tell the radiator from the
         # room, and no heat source or disturbance that can warm the TRV on its own.
@@ -813,6 +841,7 @@ def decide(cfg: HouseConfig, snap: Snapshot, st: EngineState) -> Actions:
                 rs.calling = False
             if rs.topup and temp >= _topup_target(target, rs.topup_base or temp):
                 rs.topup = rs.extend = False
+        rs.gave_up = rs.gave_up and rs.calling
 
     if unconfirmed and not hard_frost:
         if any(frost_rooms - {rc.id} for rc in unconfirmed):
@@ -847,7 +876,16 @@ def decide(cfg: HouseConfig, snap: Snapshot, st: EngineState) -> Actions:
         rs = st.rooms.get(rc.id)
         if rs is None:
             continue
-        rs.valve.judge(house_heat)
+        inp = snap.rooms.get(rc.id, RoomInput())
+        if inp.trv_on_room_sensor and rc.role is RoomRole.NORMAL:
+            others = [
+                o.valve.rose
+                for rid, o in st.rooms.items()
+                if rid != rc.id and o.valve.eligible_s >= STUCK_AFTER_S
+            ]
+            rs.valve.judge_room(house_heat and 2 * sum(others) >= len(others))
+        else:
+            rs.valve.judge(house_heat)
         if rs.valve.untrusted:
             alerts.append(
                 Reason("valve.stuck", f"{rc.name} radiator not warming: check the valve", rc.id)
@@ -888,7 +926,8 @@ def decide(cfg: HouseConfig, snap: Snapshot, st: EngineState) -> Actions:
     )
     # A room still short when its warm period begins keeps the right to fire that optimum
     # start gave it; otherwise eco would leave it waiting, up to the whole period.
-    preheat = any(st.rooms[rc.id].preheating or st.rooms[rc.id].late for rc in calling)
+    preheat = any(st.rooms[rc.id].preheating for rc in calling)
+    late = [rc for rc in calling if st.rooms[rc.id].late]
     predicted_burn_s = alloc.t_star_h * 3600 if calling else 0.0
     _update_solo(cfg, st, eco, reasons)
     st.pooled_demand_s = _pooled_demand_s(st, calling, eco)
@@ -902,7 +941,22 @@ def decide(cfg: HouseConfig, snap: Snapshot, st: EngineState) -> Actions:
         # valves are opening, a reading 0.1 K higher does not call the start off.
         pooled = worth_a_burn * (ECO_LEAD_HOLD if guard.state is BoilerState.LEAD else 1.0)
         demand = st.pooled_demand_s >= pooled or any(st.rooms[rc.id].solo for rc in calling)
-    want_fire = heating_allowed and bool(calling) and (demand or frost or preheat)
+    if demand:
+        for rs in st.rooms.values():
+            rs.gave_up = False  # worth a burn anyway: the ordinary rules hold
+    want_fire = heating_allowed and bool(calling) and (demand or frost or preheat or bool(late))
+    if want_fire and not (demand or frost or preheat) and guard.state is BoilerState.IDLE:
+        for rc in late:
+            rs = st.rooms[rc.id]
+            reasons.append(
+                Reason(
+                    "demand.late",
+                    f"{rc.name}: not warm yet for the period that has begun, "
+                    f"heating to {rs.target:.1f} °C",
+                    rc.id,
+                    values={"temperature_c": rs.temperature, "target_c": rs.target},
+                )
+            )
     if hard_frost:
         want_fire = True
     if not want_fire and calling and heating_allowed and eco and guard.state is BoilerState.IDLE:
@@ -1200,8 +1254,9 @@ def _update_solo(cfg: HouseConfig, st: EngineState, eco: bool, reasons: list[Rea
 
 def _keeps_burn(rs: RoomState, eco: bool) -> bool:
     """Can this calling room keep the burner on? In eco a setback room keeps only a
-    burn it needs itself: past its solo threshold, or heating ahead of its warm period."""
-    if not eco or rs.use is not RoomUse.SETBACK:
+    burn it needs itself: past its solo threshold, or heating ahead of its warm period.
+    Nor does a room whose held warm-up ran out of time (`gave_up`)."""
+    if not eco or (rs.use is not RoomUse.SETBACK and not rs.gave_up):
         return True
     return rs.solo or rs.preheating
 
@@ -1217,7 +1272,8 @@ def _pooled_demand_s(st: EngineState, calling: list[RoomConfig], eco: bool = Fal
         if eco and rs.use is RoomUse.SETBACK:
             continue
         if rs.temperature is not None:
-            total_h += max(0.0, rs.target - rs.temperature) / max(rs.est.a, 1e-6)
+            gain = max(rs.est.a, rs.late_gain) if rs.gave_up else rs.est.a
+            total_h += max(0.0, rs.target - rs.temperature) / max(gain, 1e-6)
     return total_h * 3600
 
 
@@ -1243,7 +1299,14 @@ def _preheat_due(
 
 
 def _track_warm_up(
-    rs: RoomState, inp: RoomInput, temp: float, due: bool, hysteresis_k: float
+    cfg: HouseConfig,
+    rc: RoomConfig,
+    rs: RoomState,
+    inp: RoomInput,
+    temp: float,
+    out: float,
+    due: bool,
+    now: float,
 ) -> None:
     """Remember a warm-up optimum start has due, until the room gets there (spec 6).
 
@@ -1251,16 +1314,31 @@ def _track_warm_up(
     out of time, used to be forgotten the minute its warm period began. It is remembered
     through quiet hours, and dropped when the room is warm enough, when it is no longer
     due before the period, or when the setpoint falls again.
+
+    Once the period has begun it has LATE_MARGIN times the warm-up planned then, within
+    LATE_MAX_S, and longer only while it is still warming. After that, or if its valve is
+    flagged as stuck, it is an ordinary calling room again (`RoomState.gave_up`).
     """
     if due:
-        rs.warm_up_to = inp.next_setpoint
+        rs.warm_up_to, rs.late_until, rs.gave_up = inp.next_setpoint, None, False
         return
     if rs.warm_up_to is None:
         return
     gap = inp.setpoint - temp
     begun = inp.setpoint >= rs.warm_up_to - 0.05
-    if not begun or gap <= 0 or (gap <= hysteresis_k and not rs.calling):
-        rs.warm_up_to = None
+    if not begun or gap <= 0 or (gap <= _hysteresis_k(cfg, rc) and not rs.calling):
+        rs.warm_up_to = rs.late_until = None
+        return
+    if rs.quiet:
+        return  # its time starts when the quiet hours end
+    if rs.late_until is None:
+        planned = warm_up_s(cfg, rs, temp, inp.setpoint, out)
+        allowed = LATE_MAX_S if planned is None else min(LATE_MAX_S, LATE_MARGIN * planned)
+        rs.late_until, rs.late_gain = now + allowed, rs.est.a
+    warming = rs.slope is not None and rs.slope >= ROOM_RISE_KPH
+    if rs.valve.untrusted or (now >= rs.late_until and not warming):
+        rs.gave_up = rs.calling
+        rs.warm_up_to = rs.late_until = None
 
 
 def preheat_supply(cfg: HouseConfig, open_rooms: float | None = None) -> float:
