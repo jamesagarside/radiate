@@ -63,6 +63,7 @@ _LEDGER_SECONDS = (
     "metered_s",
     "store_firing_s",
     "relay_unread_s",
+    "both_s",
 )
 
 

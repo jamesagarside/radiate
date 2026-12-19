@@ -7,6 +7,11 @@ which includes the boiler's own thermostat cycling inside a call, so litres and 
 are an upper bound; a day with both is `mixed`. Relay time and relay-basis litres are
 always reported too.
 
+`burner_hours`, `litres` and `kwh` are heating only: the savings fit compares them with
+the weather, which hot water doesn't follow. The `_total` figures add the hot-water
+store's metered firing, for anything that says how much oil the boiler used. Without
+metering the store can't be counted, and they equal the heating figures.
+
 Only what was seen counts. A relay the driver could not read counts nothing, and in a
 dry run, where Radiate does not run the boiler, relay time is not burner time and
 burns get no arrival spread: only a metered burner counts.
@@ -71,6 +76,7 @@ class DayTotals:
     fallback_s: float = 0.0  # heating relay on, unmetered, while Radiate ran the boiler
     metered_s: float = 0.0  # time with heating burner metering
     store_firing_s: float = 0.0  # store burner firing, metered
+    both_s: float = 0.0  # in burner_s and store_firing_s at once
     burner_starts: int = 0  # heating burner lighting, metered
     store_starts: int = 0
     # Times the burner lit (monotonic) for either circuit; one that serves both counts once.
@@ -92,6 +98,11 @@ class DayTotals:
     def unread_alert(self) -> bool:
         """The relay went unread for long enough today that the day's totals are low."""
         return self.relay_unread_s > UNREAD_ALERT_S
+
+    @property
+    def total_s(self) -> float:
+        """Burner time for heating and the store. There is one burner, whoever calls."""
+        return self.burner_s + self.store_firing_s - self.both_s
 
 
 @dataclass(slots=True)
@@ -166,6 +177,8 @@ class Ledger:
             d.burner_s += dt
         if self.store_burner:
             d.store_firing_s += dt
+            if d.burner_s > burned:
+                d.both_s += dt
         if self.unread and d.burner_s == burned:
             d.relay_unread_s += dt
         # Time since local midnight, when known, for the part of a gap in a new day.
@@ -254,9 +267,13 @@ class Ledger:
             histogram[BURN_BUCKETS[idx]] += 1
         litres = hours * nozzle_lph if nozzle_lph else None
         metered = t.metered_s > 0
+        total_l = t.total_s / 3600 * nozzle_lph if nozzle_lph else None
 
         def h(s: float) -> float:
             return round(s / 3600, 2)
+
+        def kwh(v: float | None) -> float | None:
+            return round(v * KWH_PER_LITRE * EFFICIENCY, 1) if v is not None else None
 
         def litres_for(s: float) -> float | None:
             return round(s / 3600 * nozzle_lph, 2) if nozzle_lph else None
@@ -273,7 +290,7 @@ class Ledger:
             # Seconds missed: the relay could not be read, and Radiate was not running.
             "relay_unread_s": round(t.relay_unread_s),
             "unseen_s": round(t.unseen_s),
-            # What `burner_hours`, `litres` and `kwh` are counted from, and the seconds of
+            # What heating `burner_hours`, `litres` and `kwh` are counted from, and the seconds of
             # unmetered relay time in them (under 10 minutes a day still reads `firing`).
             "basis": ("mixed" if mixed else "firing") if metered else "relay",
             "fallback_s": round(t.fallback_s),
@@ -308,7 +325,11 @@ class Ledger:
                 "histogram": histogram,
             },
             "litres": round(litres, 2) if litres is not None else None,
-            "kwh": round(litres * KWH_PER_LITRE * EFFICIENCY, 1) if litres is not None else None,
+            "kwh": kwh(litres),
+            # Heating plus the hot-water store, where it is metered.
+            "burner_hours_total": h(t.total_s),
+            "litres_total": litres_for(t.total_s),
+            "kwh_total": kwh(total_l),
             "balance": {
                 "starts_measured": len(spreads),
                 "arrival_spread_min": round(statistics.median(spreads), 1) if spreads else None,

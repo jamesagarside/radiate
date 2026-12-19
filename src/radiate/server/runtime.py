@@ -84,6 +84,7 @@ from radiate.core.quiet import apply_quiet, clock_text, format_window
 from radiate.core.series import observed_values, tick_values
 from radiate.core.suggestions import loss_confidence
 from radiate.core.tank import Tank
+from radiate.core.tank_last import LastGood, fault_alert
 from radiate.core.types import BoilerState, DemandMode, RoomRole, RoomUse
 from radiate.export import telemetry
 from radiate.server import layout
@@ -246,6 +247,9 @@ class Runtime:
     # The oil tank (radiate.core.tank): levels from `POST /api/v1/oil-tank`, saved in
     # the state database with the days and refills its burn rate is learned from.
     tank: Tank = field(default_factory=Tank)
+    tank_last: LastGood | None = None  # the figures and alerts that last worked
+    _tank_faults: dict[str, str] = field(default_factory=dict)  # what fails now, and how
+    _tank_codes: set[str] = field(default_factory=set)  # the oil alerts last saved
     layout: dict | None = None  # where rooms sit, for the web UI's model (server.layout)
     # The use level of each room on a hand-written schedule that gives one, as
     # (weekdays, weekend): `SiteConfig.schedule_use`. Household rooms ignore it.
@@ -331,9 +335,7 @@ class Runtime:
         saved_outdoor = self.store.get(OUTDOOR_KEY)
         if saved_outdoor is not None:
             self.ha_outdoor = _restore_outdoor(saved_outdoor[0])
-        saved_tank = self.store.get(TANK_KEY)
-        if saved_tank is not None:
-            self.tank = Tank.restore(saved_tank[0])
+        self._restore_tank()
         # The last report of Home Assistant's people, so a restart doesn't make the
         # integration look silent until it next reports (every 15 minutes).
         saved_persons = self.store.get(HA_PERSONS_KEY)
@@ -537,32 +539,151 @@ class Runtime:
         """A tank level in litres from Home Assistant, or None to forget the entity.
 
         `measured_at` is wall-clock seconds, or None for now. Returns whether the
-        reading was taken (radiate.core.tank ignores repeats and old readings).
+        reading was taken (radiate.core.tank ignores one no newer than the last).
         """
         now = self.wall()
         if litres is None:
             self.tank.forget()
-            taken = True
-        else:
+            self.tank_last = None
+            self._tank_faults.clear()
+            self._save_tank()
+            return True
+        try:
             taken = self.tank.report(
-                float(litres), now if measured_at is None else measured_at, now, source
+                float(litres),
+                now if measured_at is None else measured_at,
+                now,
+                source,
+                self.cfg.tank,
             )
+        except Exception as err:
+            self._tank_failed("reading", err)
+            return False
         if taken:
+            self._tank_worked("reading")
             self._save_tank()
         return taken
 
     def _save_tank(self) -> None:
-        if self.store is not None:
-            self.store.put(TANK_KEY, self.tank.dump(), wall=self.wall())
+        if self.store is None:
+            return
+        try:
+            tank = self.tank.dump()
+        except Exception as err:  # what was saved before is better
+            self._tank_failed("figures", err)
+            return
+        last = self.tank_last
+        self.store.put(
+            TANK_LAST_KEY,
+            {"last": last.dump() if last else None, "day_fault": self._tank_faults.get("day")},
+            wall=self.wall(),
+        )
+        self.store.put(TANK_KEY, tank, wall=self.wall())
+
+    def _restore_tank(self) -> None:
+        kept = self.store.get(TANK_LAST_KEY)
+        if kept is not None and isinstance(kept[0], dict):
+            self.tank_last = LastGood.restore(kept[0].get("last"))
+            if kept[0].get("day_fault"):
+                self._tank_faults["day"] = str(kept[0]["day_fault"])
+        saved = self.store.get(TANK_KEY)
+        if saved is None:
+            return
+        self.tank = Tank.restore(saved[0])
+        used = not isinstance(saved[0], dict) or saved[0].get("first_at") is not None
+        if used and self.tank.first_at is None:
+            if self.tank_last is not None:
+                self.tank = Tank.restore(self.tank_last.tank)
+            LOG.error(
+                "oil tank: the saved state can't be read, starting from %s",
+                "the last that worked" if self.tank.first_at is not None else "nothing",
+            )
 
     def oil_tank_view(self) -> dict:
-        """The tank for `state`: level, days left, burn rate and refills."""
-        return self.tank.view(
+        """The tank for `state`: level, measured use, days left, shares and refills. When
+        it can't be worked out, the last that was, marked stale: nothing about the tank may
+        stop a tick. `fault` is true while `oil.fault` is up."""
+        view = None
+        if "figures" not in self._tank_faults:
+            try:
+                view = self._tank_view(self.tank, self.state.ledger.history)
+            except Exception as err:
+                self._tank_failed("figures", err)
+        if view is None:
+            view = self._from_last_good(lambda last: last.view_at(self.wall()))
+        if view is None:
+            view = self._tank_view(Tank(), [])
+        view["fault"] = bool(self._tank_faults)
+        view["stale"] = view["stale"] or "reading" in self._tank_faults
+        return view
+
+    def _tank_view(self, tank: Tank, history: list[dict]) -> dict:
+        return tank.view(
             self.wall(),
-            self.state.ledger.history,
+            history,
             self.cfg.boiler.nozzle_lph,
             lambda t: local_iso(t, self.timezone),
+            self.cfg.tank,
         )
+
+    def _tank_alerts(self) -> list[Reason]:
+        """Oil running low, a sudden drop, a fall the boiler doesn't explain, no readings,
+        or a fault in the figures. Never stops the tick."""
+        if self.tank.first_at is None and self.tank_last is None:
+            return []  # no tank sensor
+        now = self.wall()
+        try:
+            view = self._tank_view(self.tank, self.state.ledger.history)
+            alerts = self.tank.alerts(view, now)
+            good = LastGood(now, view, list(alerts), self.tank.dump())
+        except Exception as err:
+            self._tank_failed("figures", err)
+            alerts = self._from_last_good(lambda last: last.alerts_at(now)) or []
+        else:
+            self._tank_worked("figures")
+            self.tank_last = good if self.tank.level is not None else None
+        if self._tank_faults and (self.tank_last is not None or self.tank.readings):
+            recorded = set(self._tank_faults) != {"day"}
+            fault = self._from_last_good(lambda last: fault_alert(last, recorded))
+            alerts = [fault or fault_alert(None, recorded), *alerts]
+        codes = {a.code for a in alerts}
+        if codes != self._tank_codes:  # so a restart has the alerts that are up
+            self._tank_codes = codes
+            self._keep("oil tank", self._save_tank)
+        return alerts
+
+    def _from_last_good[T](self, read: Callable[[LastGood], T]) -> T | None:
+        """Something from the figures that last worked. If they fail as well they are
+        dropped, as nothing about the tank may stop a tick."""
+        if self.tank_last is None:
+            return None
+        try:
+            return read(self.tank_last)
+        except Exception as err:
+            LOG.error("oil tank: the last good figures can't be used", exc_info=err)
+            self.tank_last = None
+            return None
+
+    def _close_tank_day(self, summary: dict, wall: float) -> None:
+        """Record a closed day's tank level. Never stops the tick."""
+        try:
+            self.tank.close_day(summary, wall, self.cfg.tank)
+        except Exception as err:
+            self._tank_failed("day", err)
+        else:
+            self._tank_worked("day")
+        self._keep("oil tank", self._save_tank)
+
+    def _tank_failed(self, what: str, err: Exception) -> None:
+        """Note a fault in taking a `reading`, recording a `day` or working out the
+        `figures`. It is logged once, not on every tick."""
+        if self._tank_faults.get(what) != repr(err):
+            self._tank_faults[what] = repr(err)
+            LOG.error("oil tank: could not work out the figures", exc_info=err)
+
+    def _tank_worked(self, what: str) -> None:
+        if self._tank_faults.pop(what, None) is not None:
+            LOG.info("oil tank: the %s can be worked out again", what)
 
     def _apply_outdoor(self, snap: Snapshot) -> None:
         """Choose the outdoor temperature the core gets (radiate.core.outdoor). With the
@@ -1496,6 +1617,7 @@ class Runtime:
             extra.append(self.outdoor.alert)
         if self._save_failures >= FAILURES_BEFORE_ALERT:
             extra.append(SAVE_FAILED)
+        extra.extend(self._tank_alerts())
         actions.alerts.extend(extra)
         wall = self.wall()
         observed = self._observed() if compact is not None else None
@@ -1512,8 +1634,7 @@ class Runtime:
         if actions.day_summary is not None:
             summary = actions.day_summary
             self._keep("closed day", lambda: self.daily.add(summary))
-            self.tank.close_day(summary, wall)
-            self._keep("oil tank", self._save_tank)
+            self._close_tank_day(summary, wall)
             if self.exporter is not None or self.otlp is not None:
                 estimate = self._day_estimate(actions.day_summary)
         # Reasons for the exporters, each with whether it is an alert.
@@ -1644,7 +1765,7 @@ class Runtime:
         }
         nozzle = self.cfg.boiler.nozzle_lph
         if nozzle:
-            totals["litres"] = round(t.burner_s / 3600 * nozzle, 3)
+            totals["litres"] = round(t.total_s / 3600 * nozzle, 3)
         if t.metered_s > 0 or t.store_firing_s > 0:
             totals["store_burner_s"] = round(t.store_firing_s, 1)
         local = datetime.fromtimestamp(wall, ZoneInfo(self.timezone))
@@ -2043,6 +2164,7 @@ class Runtime:
 OUTDOOR_KEY = "outdoor_ha"
 METERS_KEY = "burner_meters"
 TANK_KEY = "oil_tank"
+TANK_LAST_KEY = "oil_tank_last"
 HA_PERSONS_KEY = "ha_persons"
 
 

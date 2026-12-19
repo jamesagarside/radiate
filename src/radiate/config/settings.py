@@ -402,6 +402,56 @@ SECTIONS: list[Section] = [
         guide="hot-water",
     ),
     Section(
+        "tank",
+        "Oil tank",
+        "For a tank level sensor in Home Assistant. The tank never changes the heating.",
+        (
+            _num(
+                "tank.capacity_l",
+                "Capacity",
+                "How much the tank holds when full. Radiate uses it to tell a refill or a "
+                "sudden drop from a wandering reading.",
+                "L",
+                100,
+                100_000,
+                None,
+                optional=True,
+                restart=False,
+            ),
+            _num(
+                "tank.reserve_l",
+                "Reserve",
+                "Oil to leave in the tank. Days of oil left count down to this.",
+                "L",
+                0,
+                10_000,
+                0,
+                restart=False,
+            ),
+            _num(
+                "tank.resolution_l",
+                "Sensor step",
+                "The smallest change the sensor can show. Without it, Radiate learns it "
+                "from the readings.",
+                "L",
+                0.1,
+                500,
+                None,
+                optional=True,
+                restart=False,
+            ),
+            _text(
+                "tank.other_consumer",
+                "Other appliance",
+                "Anything else that burns oil from this tank, such as a range cooker. "
+                "Radiate shows its share and stops warning that the tank falls faster than "
+                "the boiler burns. It still warns if that share goes up.",
+                optional=True,
+                restart=False,
+            ),
+        ),
+    ),
+    Section(
         "shelly",
         "Boiler relay",
         "The Shelly that switches the boiler. Without a host, Radiate doesn't switch the boiler.",

@@ -35,6 +35,7 @@ from radiate.core.types import (
     RoomRole,
     StoreConfig,
     SuggestionConfig,
+    TankConfig,
 )
 
 from .auth import AuthConfig, parse_auth
@@ -478,6 +479,28 @@ def _boiler(ctx: _Ctx, raw: dict) -> BoilerConfig:
         demand_mode=demand_mode,
         eco_limit_k=eco_limit,
         damp_margin_k=ctx.number(raw, "damp_margin_k", d.damp_margin_k, 0, 1, p),
+    )
+
+
+def _tank(ctx: _Ctx, raw: dict) -> TankConfig:
+    p = "tank."
+    ctx.unknown(raw, {"capacity_l", "reserve_l", "resolution_l", "other_consumer"}, p)
+
+    def optional(key: str, lo: float, hi: float) -> float | None:
+        return ctx.number(raw, key, lo, lo, hi, p) if raw.get(key) is not None else None
+
+    capacity = optional("capacity_l", 100, 100_000)
+    reserve = ctx.number(raw, "reserve_l", 0.0, 0, 10_000, p)
+    if capacity is not None and reserve >= capacity:
+        ctx.err(f"{p}reserve_l", "must be less than capacity_l")
+    other = (ctx.get(raw, "other_consumer", str, None, p) or "").strip()
+    if len(other) > 40:
+        ctx.err(f"{p}other_consumer", "must be 40 characters or fewer")
+    return TankConfig(
+        capacity_l=capacity,
+        reserve_l=reserve,
+        resolution_l=optional("resolution_l", 0.1, 500),
+        other_consumer=other or None,
     )
 
 
@@ -1245,6 +1268,7 @@ def parse_site(data: Any, env: dict[str, str] | None = None) -> SiteConfig:
             "house",
             "boiler",
             "store",
+            "tank",
             "mqtt",
             "shelly",
             "trv",
@@ -1317,6 +1341,7 @@ def parse_site(data: Any, env: dict[str, str] | None = None) -> SiteConfig:
         rooms=tuple(rooms),
         boiler=_boiler(ctx, ctx.section(data, "boiler")),
         store=_store(ctx, ctx.section(data, "store")),
+        tank=_tank(ctx, ctx.section(data, "tank")),
         learning=_learning(ctx, ctx.section(data, "learning")),
         suggestions=_suggestions(ctx, ctx.section(data, "suggestions")),
         balancing=balancing,
