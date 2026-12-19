@@ -78,6 +78,8 @@ class DayTotals:
     store_firing_s: float = 0.0  # store burner firing, metered
     both_s: float = 0.0  # in burner_s and store_firing_s at once
     burner_starts: int = 0  # heating burner lighting, metered
+    # Heating burner starts after the first in a call. Not saved: see `Ledger.update`.
+    relights: int = 0
     store_starts: int = 0
     # Times the burner lit (monotonic) for either circuit; one that serves both counts once.
     lit: list[float] = field(default_factory=list)
@@ -130,6 +132,9 @@ class Ledger:
     started: bool = False  # `today.day` has been set from a real label
     resumed: bool = False  # restored from a save: the gap to the next tick was all unseen
     lit_recent: list[float] = field(default_factory=list)  # burner lit, the last hour
+    # The heating burner has lit in this relay call. A call whose start was not seen (one
+    # under way when Radiate started) is taken to have lit already.
+    call_lit: bool = True
 
     def update(
         self,
@@ -158,6 +163,11 @@ class Ledger:
         gap = 0.0 if self.last_t is None else max(0.0, now - self.last_t)
         # After a restore nothing is known of the time since the saved tick.
         dt = 0.0 if self.resumed else min(MAX_TICK_S, gap)
+        if self.resumed:
+            # The save has no count of relights. Burner starts less relay starts stands in: a
+            # call the burner never lit in takes one away, so it tends to be too few.
+            t = self.today
+            t.relights = max(0, t.burner_starts - len(t.starts))
         self.resumed = False
         missed = gap - dt  # not counted: Radiate was not running, or the loop stalled
         self.last_t = now
@@ -205,6 +215,7 @@ class Ledger:
         if self.relay is not None and relay is not None and relay != self.relay:
             if relay:
                 t.starts.append(now)
+                self.call_lit = False
                 self.burn_start = now
             else:
                 if self.burn_start is not None:
@@ -212,6 +223,9 @@ class Ledger:
                 self.burn_start = None
         if self.burner is False and heating_burner:
             t.burner_starts += 1
+            # A call's first lighting is Radiate's, any more are the boiler's own thermostat.
+            t.relights += self.call_lit
+        self.call_lit = self.call_lit or bool(heating_burner)
         if self.store_burner is False and store_burner:
             t.store_starts += 1
         if _any(self.burner, self.store_burner) is False and (heating_burner or store_burner):
@@ -280,8 +294,6 @@ class Ledger:
 
         # A few unmetered minutes (a restart, a missing power reading) leave the day metered.
         mixed = t.fallback_s >= FALLBACK_OK_S
-        # Each heating call lights the burner once; any more are the boiler's own thermostat.
-        relights = max(0, t.burner_starts - len(t.starts))
         spreads = t.spreads_min
         return {
             "day": t.day,
@@ -310,8 +322,8 @@ class Ledger:
                 # the heating's relights inside calls, and how many per hour of relay time.
                 "starts": len(t.lit) if metered else None,
                 "max_starts_in_hour": most_in_an_hour(t.lit) if metered else None,
-                "relights": relights if metered else None,
-                "relights_per_relay_hour": round(relights / (t.relay_s / 3600), 1)
+                "relights": t.relights if metered else None,
+                "relights_per_relay_hour": round(t.relights / (t.relay_s / 3600), 1)
                 if metered and t.relay_s >= MIN_RATE_RELAY_S
                 else None,
             },

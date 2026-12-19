@@ -655,7 +655,7 @@ The burner itself lighting. The boiler's own thermostat can cycle the burner sev
 Code: `DayTotals.burner_starts`, `DayTotals.store_starts`, `DayTotals.lit` (either circuit), API `accounting.{today,yesterday}.burner.{heating_starts,store_starts,starts,max_starts_in_hour}`, `boiler.burner_starts_last_hour`.
 
 **Relight**:
-A heating burner start inside a call, after the first: the boiler's own thermostat stopped the burner and lit it again. Counted as the day's heating burner starts less its relay starts.
+A heating burner start inside a call, after the first: the boiler's own thermostat stopped the burner and lit it again. Counted call by call, so a call in which the burner never lit takes nothing away.
 Code: API `accounting.{today,yesterday}.burner.{relights,relights_per_relay_hour}`, suggestion `boiler.burner_cycling`.
 _Avoid_: cycling on its own; short-cycling, which is about the relay.
 

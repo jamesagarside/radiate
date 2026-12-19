@@ -511,6 +511,77 @@ def test_a_call_that_fires_throughout_has_no_relights():
     assert s["burner"]["relights"] == 0 and s["burner"]["relights_per_relay_hour"] == 0.0
 
 
+def calls(ledger, pattern, start=0, day=0):
+    """One relay call per item, 30 minutes each and 10 apart. Each item is the minutes into
+    the call that the burner is lit, such as `range(2, 10)`. Returns the next minute."""
+    m = start
+    for lit in pattern:
+        for i in range(40):
+            ledger.update(
+                m * MIN,
+                day,
+                relay_on=i < 30,
+                firing=i < 30,
+                calling=set(),
+                below={},
+                heating_burner=i in lit,
+            )
+            m += 1
+    return m
+
+
+TWO_RELIGHTS = {*range(2, 8), *range(12, 16), *range(20, 26)}
+
+
+def relights(ledger) -> int:
+    return ledger.summary(None)["burner"]["relights"]
+
+
+def test_calls_the_burner_never_lit_in_cancel_no_relights():
+    ledger = Ledger()
+    calls(ledger, [()] + [TWO_RELIGHTS] * 5 + [()] * 10)
+    s = ledger.summary(None)
+    assert s["burner"]["heating_starts"] == 15 and s["starts"] == 15
+    assert s["burner"]["relights"] == 10
+    assert s["burner"]["relights_per_relay_hour"] == 1.2  # in 8 relay hours
+
+
+def test_the_first_lighting_after_a_relay_start_is_the_calls_own():
+    ledger = Ledger()
+    # Lit in the same reading as the relay, and late in the call: once each, no relight.
+    calls(ledger, [(), range(0, 30), range(25, 30)])
+    assert relights(ledger) == 0
+
+
+def test_a_relight_after_midnight_belongs_to_the_new_day():
+    ledger = Ledger()
+    for m in range(60):
+        ledger.update(
+            m * MIN,
+            0 if m < 30 else 1,
+            relay_on=m > 0,
+            firing=True,
+            calling=set(),
+            below={},
+            heating_burner=m % 20 in range(5, 10),
+        )
+    assert ledger.history[-1]["burner"]["relights"] == 1  # lit at 5 and 25
+    assert relights(ledger) == 1  # at 45: the call's first lighting was yesterday
+
+
+def test_relights_before_a_restart_are_kept_at_least_in_part():
+    """The saved state holds starts, not relights. The day's burner starts less its relay
+    starts tends to be too few, so the count goes on from there."""
+    ledger = Ledger()
+    end = calls(ledger, [(), TWO_RELIGHTS, TWO_RELIGHTS])
+    assert relights(ledger) == 4
+    restored = Ledger(started=True, last_t=ledger.last_t, resumed=True)
+    restored.today.burner_starts = ledger.today.burner_starts
+    restored.today.starts = list(ledger.today.starts)
+    calls(restored, [(), TWO_RELIGHTS], start=end + 5)
+    assert relights(restored) == 4 + 2
+
+
 def lost_power(relay_on, live=True, store=False):
     """Two hours with the power readings missing from minute 30 to 75."""
     ledger = Ledger()

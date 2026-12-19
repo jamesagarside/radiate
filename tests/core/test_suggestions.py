@@ -426,6 +426,14 @@ def test_short_calls_without_relights_are_not_cycling():
     assert cycling([burner_day(28, calls=28, relay_h=5.6, hours=5.6)] * 3) == []
 
 
+def test_calls_the_burner_never_lit_in_do_not_hide_cycling():
+    # 6 calls with 5 relights each and 24 calls without a lighting, in 8 relay hours.
+    day = burner_day(36, calls=30, relay_h=8.0)
+    day["burner"]["relights"] = 30
+    (s,) = cycling([day])
+    assert s.values["relights"] == 30 and s.values["relights_per_relay_hour"] == 3.8
+
+
 def test_few_relights_mixed_days_or_too_little_relay_time_are_not_cycling():
     assert cycling([burner_day(24, calls=6)]) == []  # 3 relights an hour, the limit itself
     assert cycling([burner_day(60, calls=6, basis="mixed")]) == []
