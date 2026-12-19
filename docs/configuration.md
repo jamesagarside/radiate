@@ -262,7 +262,7 @@ tank:
 | `resolution_l` | none | The smallest change the sensor can show, 0.1 to 500 L. Without it, Radiate learns it from the readings |
 | `price_per_litre` | none | What a litre of oil costs, 0.001 to 1000. A price sent by Home Assistant is used instead. Without either, Radiate shows litres and no costs |
 | `currency` | `GBP` | The three-letter code of the price's currency |
-| `appliances` | none | Anything else that burns oil from the same tank, up to 5. See below |
+| `appliances` | none | Anything else that burns oil from the same tank, up to 5. See below. `other_consumer`, its name before 1.3 was released, is read as one appliance with that name |
 
 Each entry in `appliances`:
 

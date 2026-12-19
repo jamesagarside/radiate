@@ -510,6 +510,19 @@ def slug(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")[:40]
 
 
+def renamed_tank(raw: dict) -> dict:
+    """The tank's settings with `other_consumer`, the old name for one appliance beside the
+    boiler, as `appliances`. An unknown key would set aside every saved setting, the
+    heating's included. `appliances` wins when both are there."""
+    old = raw.get("other_consumer")
+    if "other_consumer" not in raw or not (old is None or isinstance(old, str)):
+        return raw
+    tank = {k: v for k, v in raw.items() if k != "other_consumer"}
+    if name := (old or "").strip():
+        tank.setdefault("appliances", [{"id": slug(name) or "appliance", "name": name}])
+    return tank
+
+
 def _appliances(ctx: _Ctx, raw: Any, rooms: list[RoomConfig]) -> tuple[Appliance, ...]:
     """Oil appliances other than the boiler on the tank."""
     p = "tank.appliances"
@@ -566,6 +579,7 @@ def _appliances(ctx: _Ctx, raw: Any, rooms: list[RoomConfig]) -> tuple[Appliance
 
 def _tank(ctx: _Ctx, raw: dict, rooms: list[RoomConfig]) -> TankConfig:
     p = "tank."
+    raw = renamed_tank(raw)
     ctx.unknown(raw, TANK_KEYS, p)
 
     def optional(key: str, lo: float, hi: float) -> float | None:

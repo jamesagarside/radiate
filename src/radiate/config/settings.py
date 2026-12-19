@@ -1441,6 +1441,10 @@ def flatten(nested: Any) -> tuple[dict[str, Any], list[str]]:
         return flat, problems
     if not isinstance(nested, dict):
         return flat, ["settings: expected a mapping"]
+    if isinstance(nested.get("tank"), dict):
+        from .site import renamed_tank
+
+        nested = {**nested, "tank": renamed_tank(nested["tank"])}
 
     def walk(node: dict, prefix: str) -> None:
         for key, value in node.items():
