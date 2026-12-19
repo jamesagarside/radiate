@@ -246,6 +246,7 @@ class Runtime:
     # The oil tank (radiate.core.tank): levels from `POST /api/v1/oil-tank`, saved in
     # the state database with the days and refills its burn rate is learned from.
     tank: Tank = field(default_factory=Tank)
+    _tank_fault: str | None = None  # the last one logged
     layout: dict | None = None  # where rooms sit, for the web UI's model (server.layout)
     # The use level of each room on a hand-written schedule that gives one, as
     # (weekdays, weekend): `SiteConfig.schedule_use`. Household rooms ignore it.
@@ -560,8 +561,16 @@ class Runtime:
             self.store.put(TANK_KEY, self.tank.dump(), wall=self.wall())
 
     def oil_tank_view(self) -> dict:
-        """The tank for `state`: level, measured use, days left, shares and refills."""
-        return self.tank.view(
+        """The tank for `state`: level, measured use, days left, shares and refills. An
+        empty tank's when it can't be worked out: nothing about the tank may stop a tick."""
+        try:
+            return self._tank_view(self.tank)
+        except Exception as err:
+            self._tank_error(err)
+            return self._tank_view(Tank())
+
+    def _tank_view(self, tank: Tank) -> dict:
+        return tank.view(
             self.wall(),
             self.state.ledger.history,
             self.cfg.boiler.nozzle_lph,
@@ -570,10 +579,30 @@ class Runtime:
         )
 
     def _tank_alerts(self) -> list[Reason]:
-        """Oil running low, a sudden drop, or a fall the boiler doesn't explain."""
+        """Oil running low, a sudden drop, a fall the boiler doesn't explain, or no readings.
+        Never stops the tick."""
         if self.tank.first_at is None:
             return []  # no tank sensor
-        return self.tank.alerts(self.oil_tank_view(), self.wall())
+        try:
+            return self.tank.alerts(self._tank_view(self.tank), self.wall())
+        except Exception as err:
+            self._tank_error(err)
+            return []
+
+    def _close_tank_day(self, summary: dict, wall: float) -> None:
+        """Record a closed day's tank level. Never stops the tick."""
+        try:
+            self.tank.close_day(summary, wall, self.cfg.tank)
+        except Exception as err:
+            self._tank_error(err)
+            return
+        self._keep("oil tank", self._save_tank)
+
+    def _tank_error(self, err: Exception) -> None:
+        """Log a fault in the tank figures once, not on every tick."""
+        if repr(err) != self._tank_fault:
+            self._tank_fault = repr(err)
+            LOG.error("oil tank: could not work out the figures", exc_info=err)
 
     def _apply_outdoor(self, snap: Snapshot) -> None:
         """Choose the outdoor temperature the core gets (radiate.core.outdoor). With the
@@ -1524,8 +1553,7 @@ class Runtime:
         if actions.day_summary is not None:
             summary = actions.day_summary
             self._keep("closed day", lambda: self.daily.add(summary))
-            self.tank.close_day(summary, wall)
-            self._keep("oil tank", self._save_tank)
+            self._close_tank_day(summary, wall)
             if self.exporter is not None or self.otlp is not None:
                 estimate = self._day_estimate(actions.day_summary)
         # Reasons for the exporters, each with whether it is an alert.
@@ -1656,7 +1684,7 @@ class Runtime:
         }
         nozzle = self.cfg.boiler.nozzle_lph
         if nozzle:
-            totals["litres"] = round((t.burner_s + t.store_firing_s) / 3600 * nozzle, 3)
+            totals["litres"] = round(t.total_s / 3600 * nozzle, 3)
         if t.metered_s > 0 or t.store_firing_s > 0:
             totals["store_burner_s"] = round(t.store_firing_s, 1)
         local = datetime.fromtimestamp(wall, ZoneInfo(self.timezone))

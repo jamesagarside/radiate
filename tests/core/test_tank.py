@@ -212,7 +212,7 @@ def test_a_sudden_drop_is_recorded_and_raises_an_alert_for_three_days():
     view = tank.view(end, [], None, iso)
     assert view["last_drop"]["lost_litres"] == 300
     assert codes(tank, view, end) == ["oil.sudden_drop"]
-    assert codes(tank, view, end + 4 * DAY) == []
+    assert "oil.sudden_drop" not in codes(tank, view, end + 4 * DAY)
     feed(tank, [2000] * 8, end)
     assert codes(tank, tank.view(end + 4 * H, [], None, iso), end + 4 * H) == []
 
@@ -227,17 +227,18 @@ def test_wild_first_readings_are_not_a_sudden_drop():
 # --- measured use ----------------------------------------------------------------------
 
 
-def test_measured_use_needs_three_days_and_two_steps():
+def test_measured_use_needs_three_days_and_a_fall_clear_of_the_sensor_step():
     tank = Tank()
     levels(tank, [1000, 980, 960])
     assert tank.use(CFG).status == "waiting"
-    levels(tank, [1000, 995, 990, 985, 980])
-    assert tank.use(CFG).status == "waiting"  # 20 L: under two steps
-    levels(tank, [1000, 985, 970, 955])
+    levels(tank, [1000, 997, 994, 991, 988])
+    assert tank.use(CFG).status == "waiting"  # 12 L: under two steps, and a range as wide
+    levels(tank, [1000, 988, 976, 964])
     use = tank.use(CFG)
-    assert use.status == "provisional" and use.rate == 15
-    assert (use.low, use.high) == (4, 26)  # 1.5 steps over 3 days
-    assert (use.days, use.drop_l) == (3, 45)
+    assert use.status == "provisional" and use.rate == 12
+    assert use.low == pytest.approx(9.2, abs=0.1)  # half a step over 3 days or so
+    assert use.high == pytest.approx(14.8, abs=0.1)
+    assert (use.days, use.drop_l) == (3, 36)
 
 
 def test_measured_use_is_measured_from_five_steps():
@@ -247,22 +248,26 @@ def test_measured_use_is_measured_from_five_steps():
     assert use.status == "measured" and use.rate == 10
 
 
-def test_measured_use_ignores_whether_days_were_metered_and_odd_levels():
+def test_measured_use_ignores_whether_days_were_metered_and_an_odd_level_widens_it():
     tank = Tank()
     levels(tank, [1000 - 10 * i for i in range(12)])
     for i in (2, 5, 6):
         tank.days[i] = TankDay(1000 + i, tank.days[i].level, None, False)
     tank.days[4].level = None
-    tank.days[8].level = 1100.0
-    assert tank.use(CFG).rate == pytest.approx(10, abs=1.5)
+    before = tank.use(CFG)
+    assert before.rate == pytest.approx(10)
+    tank.days[8].level -= 40
+    use = tank.use(CFG)
+    assert use.rate == pytest.approx(10, abs=1.5)
+    assert use.high - use.low > 1.5 * (before.high - before.low)
 
 
-def test_measured_use_starts_again_at_a_refill_and_looks_back_28_days():
+def test_measured_use_goes_through_a_refill_and_looks_back_28_days():
     tank = Tank()
-    levels(tank, [500 - 10 * i for i in range(5)] + [2000 - 20 * i for i in range(10)])
+    levels(tank, [500 - 10 * i for i in range(5)] + [2000 - 10 * i for i in range(10)])
     tank.days[5].jump = True
     use = tank.use(CFG)
-    assert use.rate == 20 and use.first_day == 1005
+    assert use.rate == 10 and use.first_day == 1000 and use.days == 4 + 9
     levels(tank, [2500 - 40 * i for i in range(20)] + [1740 - 5 * i for i in range(29)])
     use = tank.use(CFG)
     assert use.rate == 5 and use.days == 28
@@ -283,11 +288,11 @@ def test_a_wandering_level_widens_the_range():
 def test_days_left_come_from_the_measured_fall_less_the_reserve():
     tank = Tank()
     levels(tank, [1077 - 7 * i for i in range(12)])
-    tank.level = tank.level_at = 1000.0
+    tank.level, tank.level_at = 1000.0, T0
     view = tank.view(T0, [summary(d, 1.0) for d in range(7)], 1.6, iso, TankConfig(reserve_l=300))
     assert view["use_rate"] == "measured" and view["use_litres_per_day"] == 7
     assert view["days_left"] == 100  # (1000 - 300) / 7
-    assert view["days_left_low"] == 70 and view["days_left_high"] == 175
+    assert view["days_left_low"] == 88 and view["days_left_high"] == 115
     assert view["reserve_litres"] == 300
 
 
@@ -360,7 +365,9 @@ def test_the_share_the_boiler_does_not_explain():
     shares = view["shares"]
     assert shares["boiler_litres_per_day"] == 2.0
     assert shares["other_litres_per_day"] == 5.6
-    assert shares["other_low"] == pytest.approx(3.4) and shares["other_high"] == 7.8
+    assert shares["other_low"] == pytest.approx(4.9, abs=0.1)
+    assert shares["other_high"] == pytest.approx(6.3, abs=0.1)
+    assert shares["boiler_days"] == 15
     assert shares["boiler_ratio"] == 0.26 and shares["other_name"] is None
     assert view["mismatch"] == "faster"
     (alert,) = tank.alerts(view, T0)
@@ -427,7 +434,7 @@ def test_the_burn_rate_leaves_out_what_another_appliance_draws():
 def test_a_day_not_metered_throughout_is_left_out_and_the_run_goes_on(kw):
     tank = Tank()
     burn(tank, 40, 1.6, standing=3.0, scale=6)
-    tank.close_day(summary(1, 2.0, **kw), T0)
+    tank.close_day(summary(1040, 2.0, **kw), T0)
     bad = tank.days.pop()
     assert bad.whole is False and bad.firing_h is None
     tank.days[20] = TankDay(1020, tank.days[20].level, bad.firing_h, bad.whole)
@@ -436,12 +443,48 @@ def test_a_day_not_metered_throughout_is_left_out_and_the_run_goes_on(kw):
     assert fit.lph == pytest.approx(1.6, abs=0.01)
 
 
-def test_a_refill_starts_the_burn_rate_again():
+def test_the_burn_rate_goes_on_through_a_refill():
     tank = Tank()
     burn(tank, 40, 1.6, scale=6)
-    tank.days[-3].jump = True
+    for d in tank.days[20:]:
+        d.level += 1500
+    tank.days[20].jump = True
     fit = tank.fit(CFG)
-    assert fit.status == "learning" and fit.days == 2
+    assert fit.status == "learned" and fit.days == 40
+    assert fit.lph == pytest.approx(1.6, abs=0.01)
+
+
+def test_the_burn_rates_margin_allows_for_another_draw_that_varies():
+    """Every learned rate is within its margin of the truth in nearly every run. Counting
+    only the levels' scatter, about half were not."""
+    learned = missed = 0
+    for seed in range(60):
+        rng = random.Random(seed)
+        level, values, hours = 4000.0, [], []
+        for _ in range(119):
+            h = rng.uniform(0, 11)
+            use = h * 1.64 + max(0.0, 5 + rng.gauss(0, 1.0))
+            values.append(level - use / 2 + rng.gauss(0, 3))
+            hours.append(h)
+            level -= use
+        tank = Tank()
+        levels(tank, values, hours)
+        fit = tank.fit(CFG)
+        if fit.status == "learned":
+            learned += 1
+            missed += abs(fit.lph - 1.64) > fit.margin_lph
+    assert learned >= 10
+    assert missed <= 0.1 * learned
+
+
+def test_the_learned_rate_stands_in_only_without_a_nozzle_rating():
+    tank = Tank()
+    burn(tank, 40, 1.6, standing=5.6, scale=6)
+    tank.level, tank.level_at = 1000.0, T0
+    hours = tank.days[-1].firing_h
+    with_nozzle = tank.view(T0, [], 2.0, iso)["shares"]["boiler_litres_per_day"]
+    without = tank.view(T0, [], None, iso)["shares"]["boiler_litres_per_day"]
+    assert hours and without == pytest.approx(with_nozzle * 1.6 / 2.0, abs=0.02)
 
 
 def test_days_all_alike_cannot_tell_the_burner_from_another_appliance():
@@ -550,7 +593,8 @@ def test_restore_of_a_tank_saved_by_1_2_works_out_its_level():
     }
     tank = Tank.restore(data)
     assert tank.level == pytest.approx((7 * 989 + 17 * 967) / 24)
-    assert tank.days == [TankDay(739930, 1012, 1.2, True)]
+    # Its day levels were medians at midnight, so only the hours are kept.
+    assert tank.days == [TankDay(739930, None, 1.2, True)]
 
 
 def test_restore_of_unusable_data_is_an_empty_tank():

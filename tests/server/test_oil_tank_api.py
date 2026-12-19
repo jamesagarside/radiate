@@ -10,7 +10,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from test_outdoor_api import H, Wall, codes, make
 
 from radiate.config import ConfigError, parse_site
-from radiate.core.tank import TankDay
+from radiate.core.tank import Tank, TankDay
 from radiate.core.types import TankConfig
 from radiate.server.app import create_app
 from radiate.server.bridge import DemoSession, RequestError, handle
@@ -96,11 +96,10 @@ async def test_a_closed_day_is_recorded_with_its_level(tmp_path):
     rt = make(store=Store(tmp_path / "radiate.db"), wall=wall)
     rt.restore()
     await rt.step()
-    wall.t += 15 * 3600
-    for _ in range(3):
-        wall.t += 900
+    for _ in range(18 * 4):  # from 06:00 to midnight
         post(rt, 1000)
-    wall.t += 4 * 3600  # past local midnight
+        wall.t += 900
+    wall.t += 60
     await rt.step()
     assert len(rt.tank.days) == 1
     assert rt.tank.days[0].level == 1000
@@ -127,16 +126,46 @@ async def test_tank_alerts_show_and_naming_the_appliance_clears_them():
     await rt.step()
     assert not any(c.startswith("oil.") for c in codes(rt))
     # 7.6 L a day from the tank, 2 L of it the boiler's.
-    rt.tank.days = [TankDay(i, 300 - 7.6 * i, 1.25, True) for i in range(16)]
+    rt.tank.days = [TankDay(i, 280 - 7.6 * i, 1.25, True) for i in range(16)]
     for _ in range(3):
         rt.wall.t += 900
-        post(rt, 186)
+        post(rt, 166)
     await rt.step()
     assert {c for c in codes(rt) if c.startswith("oil.")} == {"oil.low", "oil.accounting_mismatch"}
     assert rt.describe()["oil_tank"]["shares"]["other_litres_per_day"] == 5.6
     rt.cfg = replace(rt.cfg, tank=TankConfig(other_consumer="Range cooker"))
     await rt.step()
     assert [c for c in codes(rt) if c.startswith("oil.")] == ["oil.low"]
+
+
+@pytest.mark.parametrize("broken", ["days", "level", "alerts", "close"])
+async def test_a_fault_in_the_tank_never_stops_a_tick(broken, monkeypatch, caplog):
+    rt = make(store=Store(":memory:"))
+    await rt.step()
+    for _ in range(3):
+        rt.wall.t += 900
+        post(rt, 300)
+
+    def fail(*_args, **_kw):
+        raise ZeroDivisionError("bad days")
+
+    if broken == "days":  # what a clock set back over midnight once saved
+        rt.tank.days = [TankDay(5, 300.0 - i, 1.0, True) for i in range(6)]
+    elif broken == "level":
+        rt.tank.level = "full"
+    elif broken == "alerts":
+        monkeypatch.setattr(Tank, "alerts", fail)
+    else:
+        monkeypatch.setattr(Tank, "close_day", fail)
+    before = rt.last_actions
+    for _ in range(3):
+        rt.wall.t += 8 * 3600  # past local midnight
+        await rt.step()
+    assert rt.last_actions is not before
+    assert rt.describe()["oil_tank"]["burn_rate"]["status"]
+    assert rt.state.ledger.history  # the day closed
+    faults = [r for r in caplog.records if r.message.startswith("oil tank: could not")]
+    assert len(faults) == (0 if broken == "days" else 1)  # logged once, not on every tick
 
 
 async def test_the_tank_never_changes_what_radiate_does():
