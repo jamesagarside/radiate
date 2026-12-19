@@ -67,6 +67,7 @@ from radiate.core import (
 from radiate.core.bootstrap import bootstrap, needs_bootstrap
 from radiate.core.decide import preheat_supply, quiet_until, reset_learned, warm_up_s
 from radiate.core.history import compact_actions, tick_data
+from radiate.core.oil import Costs, Price, Switches, figures, unknown
 from radiate.core.outdoor import (
     DEFAULT_OUTDOOR_C,
     DEFAULT_STALE_AFTER_S,
@@ -250,6 +251,11 @@ class Runtime:
     tank_last: LastGood | None = None  # the figures and alerts that last worked
     _tank_faults: dict[str, str] = field(default_factory=dict)  # what fails now, and how
     _tank_codes: set[str] = field(default_factory=set)  # the oil alerts last saved
+    # What each oil appliance uses and costs (radiate.core.oil): when each was switched
+    # (saved with the mode), and the month's days and Home Assistant's oil price.
+    switches: Switches = field(default_factory=Switches)
+    costs: Costs = field(default_factory=Costs)
+    _settled: object = None  # what the month was last shared out with
     layout: dict | None = None  # where rooms sit, for the web UI's model (server.layout)
     # The use level of each room on a hand-written schedule that gives one, as
     # (weekdays, weekend): `SiteConfig.schedule_use`. Household rooms ignore it.
@@ -319,6 +325,7 @@ class Runtime:
                 with contextlib.suppress(ValueError):
                     self.demand_mode = DemandMode(saved_demand)
             self._restore_overrides(saved_rt[0].get("overrides"), wall - saved_rt[1])
+            self.switches = Switches.restore(saved_rt[0].get("appliances"))
         saved_away = self.store.get("away")
         if saved_away is not None:
             self._restore_away(saved_away[0])
@@ -365,6 +372,7 @@ class Runtime:
         else:
             self.state = first_start_state(self.cfg)
         self.state.code_version = __version__
+        self._start_costs()
         for problem in problems:
             self._note(wall, "learning.restore", problem[:1].upper() + problem[1:], None)
         if problems:
@@ -489,6 +497,7 @@ class Runtime:
                 "mode": self.mode.value,
                 "overrides": overrides,
                 "demand_mode": self.demand_mode.value if self.demand_mode else None,
+                "appliances": self.switches.dump(),
             },
             wall=self.wall(),
         )
@@ -542,6 +551,7 @@ class Runtime:
         reading was taken (radiate.core.tank ignores one no newer than the last).
         """
         now = self.wall()
+        self._follow_tank()
         if litres is None:
             self.tank.forget()
             self.tank_last = None
@@ -575,7 +585,11 @@ class Runtime:
         last = self.tank_last
         self.store.put(
             TANK_LAST_KEY,
-            {"last": last.dump() if last else None, "day_fault": self._tank_faults.get("day")},
+            {
+                "last": last.dump() if last else None,
+                "day_fault": self._tank_faults.get("day"),
+                "saved_fault": self._tank_faults.get("saved"),
+            },
             wall=self.wall(),
         )
         self.store.put(TANK_KEY, tank, wall=self.wall())
@@ -584,16 +598,21 @@ class Runtime:
         kept = self.store.get(TANK_LAST_KEY)
         if kept is not None and isinstance(kept[0], dict):
             self.tank_last = LastGood.restore(kept[0].get("last"))
-            if kept[0].get("day_fault"):
-                self._tank_faults["day"] = str(kept[0]["day_fault"])
-        saved = self.store.get(TANK_KEY)
-        if saved is None:
+            for what in ("day", "saved"):
+                if kept[0].get(f"{what}_fault"):
+                    self._tank_faults[what] = str(kept[0][f"{what}_fault"])
+        if not self.store.has(TANK_KEY):
             return
-        self.tank = Tank.restore(saved[0])
-        used = not isinstance(saved[0], dict) or saved[0].get("first_at") is not None
+        saved = self.store.get(TANK_KEY)
+        data = saved[0] if saved is not None else None
+        self.tank = Tank.restore(data)
+        used = not isinstance(data, dict) or data.get("first_at") is not None
         if used and self.tank.first_at is None:
             if self.tank_last is not None:
                 self.tank = Tank.restore(self.tank_last.tank)
+            if self.tank.first_at is None:
+                # Nothing is left to say that the oil is low: told until there is a rate.
+                self._tank_faults["saved"] = "unreadable"
             LOG.error(
                 "oil tank: the saved state can't be read, starting from %s",
                 "the last that worked" if self.tank.first_at is not None else "nothing",
@@ -604,6 +623,7 @@ class Runtime:
         it can't be worked out, the last that was, marked stale: nothing about the tank may
         stop a tick. `fault` is true while `oil.fault` is up."""
         view = None
+        self._follow_tank()
         if "figures" not in self._tank_faults:
             try:
                 view = self._tank_view(self.tank, self.state.ledger.history)
@@ -617,6 +637,24 @@ class Runtime:
         view["stale"] = view["stale"] or "reading" in self._tank_faults
         return view
 
+    def _tank_lph(self) -> float | None:
+        """The burner's litres an hour: the nozzle rating, or the rate learned from the tank."""
+        if self.cfg.boiler.nozzle_lph or self.tank_last is None:
+            return self.cfg.boiler.nozzle_lph
+        rate = self.tank_last.view["burn_rate"]
+        return rate["litres_per_hour"] if rate["status"] == "learned" else None
+
+    def _follow_tank(self) -> None:
+        """Tell the tank what burns oil now. Never stops the tick."""
+        try:
+            self.switches.keep({a.id for a in self.cfg.tank.appliances})
+            weight = self.switches.weight(self.cfg.tank)
+            self.tank.follow(weight, self._tank_lph(), self.wall())
+        except Exception as err:
+            self._tank_failed("switches", err)
+        else:
+            self._tank_worked("switches")
+
     def _tank_view(self, tank: Tank, history: list[dict]) -> dict:
         return tank.view(
             self.wall(),
@@ -629,11 +667,15 @@ class Runtime:
     def _tank_alerts(self) -> list[Reason]:
         """Oil running low, a sudden drop, a fall the boiler doesn't explain, no readings,
         or a fault in the figures. Never stops the tick."""
-        if self.tank.first_at is None and self.tank_last is None:
-            return []  # no tank sensor
+        self._follow_tank()
+        if self.tank.first_at is None and self.tank_last is None:  # no tank sensor
+            self._work_out_costs(None)
+            return [fault_alert(None, self._tank_faults)] if self._tank_faults else []
         now = self.wall()
         try:
             view = self._tank_view(self.tank, self.state.ledger.history)
+            if view["measured_use"]["litres_per_day"] is not None:
+                self._tank_worked("saved")
             alerts = self.tank.alerts(view, now)
             good = LastGood(now, view, list(alerts), self.tank.dump())
         except Exception as err:
@@ -642,10 +684,14 @@ class Runtime:
         else:
             self._tank_worked("figures")
             self.tank_last = good if self.tank.level is not None else None
-        if self._tank_faults and (self.tank_last is not None or self.tank.readings):
-            recorded = set(self._tank_faults) != {"day"}
-            fault = self._from_last_good(lambda last: fault_alert(last, recorded))
-            alerts = [fault or fault_alert(None, recorded), *alerts]
+            self._work_out_costs(view)
+        told = self.tank_last is not None or self.tank.readings
+        if self._tank_faults and (
+            told or not {"saved", *COST_FAULTS}.isdisjoint(self._tank_faults)
+        ):
+            faults = set(self._tank_faults)
+            fault = self._from_last_good(lambda last: fault_alert(last, faults))
+            alerts = [fault or fault_alert(None, faults), *alerts]
         codes = {a.code for a in alerts}
         if codes != self._tank_codes:  # so a restart has the alerts that are up
             self._tank_codes = codes
@@ -673,13 +719,153 @@ class Runtime:
         else:
             self._tank_worked("day")
         self._keep("oil tank", self._save_tank)
+        try:
+            label = int(summary.get("day", 0))
+            start, end = self._day_bounds(label) or (wall - 86400, wall)
+            view = self._tank_view(self.tank, self.state.ledger.history)
+            args = (self.tank, view, self.cfg.tank)
+            self.costs.close(summary, *args, self.switches, start, end, self._tank_lph())
+            self._keep_costs()
+        except Exception as err:
+            self._tank_failed("costs_day", err)
+        else:
+            self._tank_worked("costs_day")
+
+    # --- oil costs -----------------------------------------------------------------------
+
+    def _today(self) -> tuple[int, float]:
+        """The open day's label and the local midnight it began at."""
+        ledger, now = self.state.ledger, self.wall()
+        local = datetime.fromtimestamp(now, ZoneInfo(self.timezone))
+        label = ledger.today.day if ledger.started else local.toordinal()
+        bounds = self._day_bounds(label)
+        if bounds is None or not bounds[0] <= now < bounds[1]:
+            # The clock has jumped past the open day, as after a long power cut.
+            return label, now - self.driver.wall_minutes() * 60
+        return label, bounds[0]
+
+    def _costs_key(self) -> object:
+        """What the month is shared out with, besides the days themselves."""
+        rise = self.tank.rise
+        return self.cfg.tank, self._tank_lph(), rise and (rise.at, rise.day)
+
+    def _keep_costs(self) -> None:
+        """Save the month, and each closed day's split with its day. Both can change until
+        the month ends, as the tank shows more."""
+        self._settled = self._costs_key()
+        splits = self.costs.splits(self.cfg.tank)
+        self._keep("oil costs", self._save_costs)
+        self._keep("oil costs by day", lambda: self.daily.add_oil(splits))
+
+    def _save_costs(self) -> None:
+        if self.store is not None:
+            self.store.put(COSTS_KEY, self.costs.dump(), wall=self.wall())
+
+    def _start_costs(self) -> None:
+        """The saved month, or one filled from the closed days kept for savings and the
+        tank's saved rate, for a house that has just been upgraded."""
+        try:
+            self._follow_tank()
+            saved = self.store.get(COSTS_KEY) if self.store is not None else None
+            ids = {a.id for a in self.cfg.tank.appliances}
+            found = Costs.restore(saved[0], ids) if saved is not None else None
+            if found is not None:
+                self.costs = found
+                return
+            if saved is not None:
+                LOG.error("oil costs: the saved month can't be read, filling it in again")
+            self.tank.learn_draw(self.cfg.tank)
+            view = self._tank_view(self.tank, self.state.ledger.history)
+            args = (self.tank, view, self.cfg.tank)
+            self.costs.fill(
+                self.daily.days(), *args, self._today()[0], self.wall(), self._tank_lph()
+            )
+            if self.costs.days:
+                self._keep_costs()
+        except Exception as err:
+            self._tank_failed("costs", err)
+
+    def _oil_figures(self, view: dict | None) -> dict:
+        """`view` is the tank's (`Tank.view`), when there is one at hand."""
+        label, start = self._today()
+        ledger = self.state.ledger
+        if view is None:
+            view = self._tank_view(self.tank, ledger.history)
+        return figures(
+            self.costs,
+            self.tank,
+            view,
+            self.cfg.tank,
+            self.switches,
+            {**ledger.summary(self.cfg.boiler.nozzle_lph), "day": label},
+            ledger.history,
+            start,
+            self.wall(),
+            self._tank_lph(),
+            lambda t: local_iso(t, self.timezone),
+        )
+
+    def _work_out_costs(self, view: dict | None) -> None:
+        """Once a tick: what is on, the month when what it is shared out with has changed
+        (a leak, a setting), and whether the figures can be worked out at all."""
+        try:
+            if self.costs.days and self._settled != self._costs_key():
+                view = view or self._tank_view(self.tank, self.state.ledger.history)
+                self.costs.settle(self.tank, view, self.cfg.tank, self._tank_lph())
+                self._keep_costs()
+            self._oil_figures(view)
+        except Exception as err:
+            self._tank_failed("costs", err)
+        else:
+            self._tank_worked("costs")
+
+    def oil_view(self, tank: dict | None = None) -> dict:
+        """`oil` in `state`: what each oil appliance uses and costs (radiate.core.oil).
+        `tank` is `oil_tank_view`, the last good one while the tank can't be worked out."""
+        if "costs" not in self._tank_faults:
+            try:
+                return self._oil_figures(tank if tank is not None else self.oil_tank_view())
+            except Exception as err:
+                self._tank_failed("costs", err)
+        return unknown(self.cfg.tank, self.switches)
+
+    def set_appliance(self, aid: str, on: bool) -> bool:
+        """Turn an oil appliance off or on, as its owner has done. Saved straight away.
+        Nothing is switched: Radiate only counts its oil from now. Returns whether that was
+        news."""
+        changed = self.switches.set(aid, on, self.wall())
+        if changed:
+            self._save_runtime(self.driver.clock())
+            self._follow_tank()
+            self._keep("oil tank", self._save_tank)
+        return changed
+
+    def set_oil_price(
+        self, per_litre: float | None, currency: str | None, source: str | None
+    ) -> None:
+        """The oil price from Home Assistant, or None to go back to the configured one.
+        Closed days keep the price they closed with."""
+        price = None
+        if per_litre is not None:
+            currency = currency or self.cfg.tank.currency
+            price = Price(float(per_litre), currency, "home_assistant", self.wall(), source)
+            last = self.costs.price
+            if price.unlikely and (last is None or last.per_litre != price.per_litre):
+                LOG.warning(
+                    "oil price: %g %s a litre is more than oil costs. Check that the price in "
+                    "Home Assistant isn't in pence or cents",
+                    price.per_litre,
+                    price.currency,
+                )
+        self.costs.set_price(price)
+        self._keep("oil costs", self._save_costs)
 
     def _tank_failed(self, what: str, err: Exception) -> None:
         """Note a fault in taking a `reading`, recording a `day` or working out the
-        `figures`. It is logged once, not on every tick."""
-        if self._tank_faults.get(what) != repr(err):
-            self._tank_faults[what] = repr(err)
+        `figures` or the `costs`. It is logged once, not on every tick."""
+        if repr(err) not in self._tank_faults.values():
             LOG.error("oil tank: could not work out the figures", exc_info=err)
+        self._tank_faults[what] = repr(err)
 
     def _tank_worked(self, what: str) -> None:
         if self._tank_faults.pop(what, None) is not None:
@@ -1958,6 +2144,11 @@ class Runtime:
                 "min_off_s": self.cfg.boiler.min_off_s,
                 "max_starts_per_hour": self.cfg.boiler.max_starts_per_hour,
             },
+            # What burns oil from the tank besides the boiler (`tank.appliances`).
+            "appliances": [
+                {"id": a.id, "name": a.name, "kind": a.kind, "room_id": a.room}
+                for a in self.cfg.tank.appliances
+            ],
             # The household's people, for clients that show them or map them to
             # Home Assistant `person` entities. Empty without a household. `ha_person`
             # is the `person` entity the household links them to, or None.
@@ -2082,6 +2273,7 @@ class Runtime:
 
         guard = st.boiler
         sc = st.short_cycle
+        oil_tank = self.oil_tank_view()
         burns, stores = _intervals(self.relay_history, now)
         alerts = list(acts.alerts) if acts else []
         if self._tick_failures >= FAILURES_BEFORE_ALERT:
@@ -2099,7 +2291,9 @@ class Runtime:
             # or null when 5 °C is assumed), its age, and the last Home Assistant report.
             "outdoor_reading": self.outdoor_view(),
             # The oil tank (radiate.core.tank). Untrusted: nothing decides from it.
-            "oil_tank": self.oil_tank_view(),
+            "oil_tank": oil_tank,
+            # What the boiler and each other oil appliance use and cost (radiate.core.oil).
+            "oil": self.oil_view(oil_tank),
             "boiler": {
                 "state": guard.state.value,
                 "relay": acts.heating_relay if acts else False,
@@ -2165,6 +2359,9 @@ OUTDOOR_KEY = "outdoor_ha"
 METERS_KEY = "burner_meters"
 TANK_KEY = "oil_tank"
 TANK_LAST_KEY = "oil_tank_last"
+COSTS_KEY = "oil_costs"
+# Faults in what the appliances use and cost: the figures, the last day's, or what is on.
+COST_FAULTS = ("costs", "costs_day", "switches")
 HA_PERSONS_KEY = "ha_persons"
 
 

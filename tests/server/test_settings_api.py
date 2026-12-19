@@ -258,10 +258,29 @@ def test_clearing_an_optional_setting(tmp_path):
 
 def test_tank_settings_apply_straight_away(tmp_path):
     rt = runtime(tmp_path)
-    v = put(rt, {"tank.capacity_l": 2500, "tank.other_consumer": "Range cooker"})
-    assert rt.cfg.tank.capacity_l == 2500 and rt.cfg.tank.other_consumer == "Range cooker"
+    cooker = {"name": "Range cooker", "room": "kitchen", "rated_l_per_week": 35}
+    v = put(rt, {"tank.capacity_l": 2500, "tank.appliances": [cooker]})
+    assert rt.cfg.tank.capacity_l == 2500
+    assert rt.cfg.tank.appliances[0].rated_lpd == 5
     assert v["restart"] == []
     assert rt.oil_tank_view()["shares"]["other_name"] == "Range cooker"
+    f = field(v, "tank.appliances")
+    assert f["value"] == [{**cooker, "id": "range_cooker"}]  # kept when the name changes
+    choices = {s["key"]: s["choices"] for s in f["fields"]}
+    assert choices["room"] == ["kitchen"] and choices["kind"] == ["range_cooker"]
+    v = put(rt, {"tank.price_per_litre": 1.08, "tank.appliances": []})
+    assert rt.cfg.tank.appliances == () and rt.cfg.tank.price_per_litre == 1.08
+
+
+def test_a_wrong_appliance_in_settings_names_its_key(tmp_path):
+    rt = runtime(tmp_path)
+    for value, path in (
+        ([{"name": "Range cooker", "room": "lounge"}], "tank.appliances[0].room"),
+        ("Range cooker", "tank.appliances"),
+    ):
+        with pytest.raises(RequestError) as err:
+            put(rt, {"tank.appliances": value})
+        assert [e["path"] for e in err.value.body["errors"]] == [path]
 
 
 # --- reverting -----------------------------------------------------------------------

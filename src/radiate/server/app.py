@@ -315,7 +315,7 @@ async def decisions(request: web.Request) -> web.Response:
 async def _json(request: web.Request) -> dict:
     try:
         body = await request.json()
-    except ValueError as err:
+    except (ValueError, RecursionError) as err:  # the second: nested too deeply to read
         raise web.HTTPBadRequest(text="invalid JSON") from err
     if not isinstance(body, dict):
         raise web.HTTPBadRequest(text="expected an object")
@@ -565,6 +565,23 @@ async def set_oil_tank(request: web.Request) -> web.Response:
     return await _post(request, bridge.set_oil_tank)
 
 
+async def set_oil_price(request: web.Request) -> web.Response:
+    return await _post(request, bridge.set_oil_price)
+
+
+async def set_appliance(request: web.Request) -> web.Response:
+    aid = request.match_info["appliance_id"]
+    switches = _rt(request).switches
+    before = switches.on(aid)
+    response = await _post(request, bridge.set_appliance, aid, lookup=bridge.appliance)
+    if switches.on(aid) != before:
+        name = next(a.name for a in _rt(request).cfg.tank.appliances if a.id == aid)
+        word = "off" if before else "on"
+        action = f"appliance.{word}"
+        _record_control(request, action, "appliance", f"{name} marked {word}", word)
+    return response
+
+
 async def settings(request: web.Request) -> web.Response:
     return web.json_response(_rt(request).settings())
 
@@ -809,6 +826,8 @@ def create_app(
             web.post("/api/v1/ha/persons", set_ha_persons),
             web.post("/api/v1/outdoor", set_outdoor),
             web.post("/api/v1/oil-tank", set_oil_tank),
+            web.post("/api/v1/oil-price", set_oil_price),
+            web.post("/api/v1/appliances/{appliance_id}", set_appliance),
             web.get("/api/v1/settings", settings),
             web.post("/api/v1/settings", set_settings),
             web.get("/api/v1/settings/config", config),

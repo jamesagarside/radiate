@@ -13,7 +13,8 @@ A change that can make Radiate write to the boiler or valves (`hardware=True`, s
 dry run, the relay's host or a room's actuate) is refused with 409 unless the request
 says `"confirm": true`, so the web UI asks first.
 
-Secrets are write-only: the view says whether one is set, never its value.
+Values are taken as written: `${NAME}` is filled in from the environment only in the
+house file. Secrets are write-only: the view says whether one is set, never its value.
 
 Transport-free, like `bridge`: the browser demo keeps its saved settings in memory.
 """
@@ -21,10 +22,12 @@ Transport-free, like `bridge`: the browser demo keeps its saved settings in memo
 from __future__ import annotations
 
 import dataclasses
+import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from radiate.config.environment import Hider
 from radiate.config.household import household_section
 from radiate.config.settings import (
     SECTIONS,
@@ -41,6 +44,7 @@ from radiate.config.settings import (
 from radiate.config.site import (
     ConfigError,
     SiteConfig,
+    appliance_ids,
     nozzle_warning,
     parse_household,
     parse_with_settings,
@@ -313,11 +317,14 @@ class SettingsEditor:
             site, merged = parse_with_settings(self.file_raw, flat, self.env)
             self._check_household(rt, site)
         except ConfigError as err:
+            hider = Hider.of(self.file_raw, os.environ if self.env is None else self.env)
             raise SettingsError(
                 400,
                 {
                     "message": "Not saved: the house would not load with these settings.",
-                    "errors": [_problem(p, self._merged(flat)) for p in err.problems],
+                    "errors": [
+                        _problem(hider.problem(p), self._merged(flat)) for p in err.problems
+                    ],
                 },
             ) from None
         try:
@@ -387,6 +394,10 @@ class SettingsEditor:
             not isinstance(value, list) or not all(isinstance(v, str) for v in value)
         ):
             return "must be a list of text"
+        if s.kind == "items" and (
+            not isinstance(value, list) or not all(isinstance(v, dict) for v in value)
+        ):
+            return "must be a list of objects"
         if s.kind == "use" and not isinstance(value, (str, dict)):
             return "must be in_use, occasional or unused, or weekdays and weekend"
         return None
@@ -406,7 +417,10 @@ class SettingsEditor:
         return out
 
     def _field(self, sec: Section, s: Any, path: str, values: dict[str, Any]) -> dict:
-        out = field_view(sec, s, path, self.file_raw, self.saved, self.running, values[path])
+        merged = self._merged(self.saved) if s.fields else None
+        out = field_view(
+            sec, s, path, self.file_raw, self.saved, self.running, values[path], merged
+        )
         if path in self.locked:
             out["locked"] = self.locked[path]
         if path == "boiler.nozzle_lph":
@@ -436,7 +450,15 @@ def _section_id(path: str) -> str | None:
 
 
 def _normalise(path: str, value: Any) -> Any:
-    """Empty text means not set, as in the house file."""
+    """Empty text means not set, as in the house file. An object in a list gets an id from
+    its name, so that a later change of name keeps it."""
+    if path == "tank.appliances" and isinstance(value, list):
+        items = [{k: _normalise("", v) for k, v in item.items()} for item in value]
+        items = [{k: v for k, v in item.items() if v is not None} for item in items]
+        for item, aid in zip(items, appliance_ids(items), strict=True):
+            if aid is not None:
+                item["id"] = aid
+        return items or None
     if isinstance(value, str) and not value.strip():
         return None
     if isinstance(value, str):

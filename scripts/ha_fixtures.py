@@ -2,8 +2,8 @@
 
 The integration lives in its own repository (radiate-ha) and tests against `house.json` and
 `state.json`: the `/api/v1/house` and `/api/v1/state` responses of the demo runtime after about
-two days, with a nozzle rating, an override on Bedroom 1, the Lounge fire switch on and three
-oil tank readings.
+two days, with a nozzle rating, an override on Bedroom 1, the Lounge fire switch on, three oil
+tank readings, a range cooker on the tank and an oil price.
 `house_people.json` is `/api/v1/house` for the household in `examples/household.yaml`, with
 Home worker linked to the `person.home_worker` entity, for the integration's away tests.
 
@@ -23,6 +23,7 @@ from pathlib import Path
 import yaml
 
 from radiate.config import parse_site
+from radiate.core.types import Appliance
 from radiate.server.demo import DemoDriver
 from radiate.server.runtime import Runtime
 from radiate.sim.reference import house_config
@@ -39,7 +40,12 @@ LINKED = {"home_worker": "person.home_worker"}
 async def generate(steps: int = STEPS) -> tuple[dict, dict]:
     """(house, state) as the API returns them."""
     cfg = house_config()
-    cfg = replace(cfg, boiler=replace(cfg.boiler, nozzle_lph=NOZZLE_LPH))
+    cooker = Appliance("range_cooker", "Range cooker", room="kitchen", rated_lpd=5.6)
+    cfg = replace(
+        cfg,
+        boiler=replace(cfg.boiler, nozzle_lph=NOZZLE_LPH),
+        tank=replace(cfg.tank, appliances=(cooker,)),
+    )
     rt = Runtime(cfg, DemoDriver(), house_id=HOUSE_ID)
     rt.fire.add("lounge")
     for _ in range(steps - 1):
@@ -51,6 +57,7 @@ async def generate(steps: int = STEPS) -> tuple[dict, dict]:
     now = rt.wall()
     for back_min, litres in ((90, 1034), (60, 2212), (30, 1032)):
         rt.report_oil_tank(litres, now - back_min * 60, "sensor.oil_tank_litres")
+    rt.set_oil_price(1.08, "GBP", "input_number.oil_price_per_litre")
     return rt.house(), rt.describe()
 
 

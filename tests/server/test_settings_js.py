@@ -43,9 +43,31 @@ console.log(JSON.stringify({
     list: m.parseInput(by["store.windows"], "06:00-07:00, 17:00-18:00"),
     secret: m.parseInput(by["mqtt.password"], ""),
   },
+  items: {
+    text: m.valueText(by["tank.appliances"], [{name: "Range cooker"}, {name: "Workshop heater"}]),
+    none: m.itemsValue(by["tank.appliances"], []),
+    clean: m.itemsValue(by["tank.appliances"], [
+      {room: null, rated_l_per_week: 40, name: "Range cooker", kind: "range_cooker"}]),
+    keys: [{}, {rated_l_per_day: 5}].map(
+      (item) => m.itemFields(by["tank.appliances"], item).map((k) => k.key)),
+    found: [{id: "range_cooker", name: "New name"}, {name: "Range cooker"}, {name: "Other"}].map(
+      (item) => m.applianceOf(item, [{id: "range_cooker", name: "Range cooker"}])?.id ?? null),
+  },
+  price: PRICES.map((p) => m.priceNote(p)),
   saved: [m.savedText(["a"], []), m.savedText([], ["b"]), m.savedText(["a"], ["b"])],
 }));
 """
+
+PRICE = {"per_litre": 1.08, "currency": "GBP", "source": "home_assistant", "unlikely": False}
+PRICES = [
+    None,
+    {**PRICE, "source": "config", "at": None, "stale": False},
+    {**PRICE, "at": "2026-11-18T06:00+00:00", "stale": False},
+    {**PRICE, "source": "config", "at": "2026-11-18T06:00+00:00", "stale": True},
+    {**PRICE, "at": "2026-11-18T06:00+00:00", "stale": True},
+    {**PRICE, "per_litre": 58.4, "at": "2026-11-18T06:00+00:00", "stale": False, "unlikely": True},
+]
+SCRIPT = SCRIPT.replace("PRICES", json.dumps(PRICES))
 
 DASHES = re.compile("[\u2013\u2014]")
 
@@ -102,5 +124,33 @@ def test_words_for_the_demo(tmp_path):
         "Saved. Restart Radiate to use it.",
         "Saved. Some changes are in use now; restart Radiate for the rest.",
     ]
+    assert out["items"] == {
+        "text": "Range cooker and Workshop heater",
+        "none": None,
+        "clean": [{"name": "Range cooker", "kind": "range_cooker", "rated_l_per_week": 40}],
+        "keys": [
+            ["name", "room", "rated_l_per_week", "efficiency"],
+            ["name", "room", "rated_l_per_day", "efficiency"],
+        ],
+        "found": ["range_cooker", "range_cooker", None],
+    }
     for text in [*out["help"].values(), *out["source"].values(), *out["revert"].values()]:
         assert not DASHES.search(text)
+
+
+def test_the_price_in_use_is_said(tmp_path):
+    view = json.loads(DemoSession().request("GET", "settings/config"))["body"]
+    none, own, sent, fell_back, old, pence = run(view, tmp_path)["price"]
+    assert none is None and own is None
+    assert sent == {"text": "In use: £1.08 a litre, from Home Assistant.", "warn": False}
+    assert fell_back["warn"] and fell_back["text"] == (
+        "Home Assistant last sent a price on 18 November, so Radiate is using this one."
+    )
+    assert old["warn"] and old["text"] == (
+        "Home Assistant last sent a price on 18 November. Radiate still uses it, £1.08 a litre, "
+        "until you set one here."
+    )
+    assert pence["warn"] and pence["text"] == (
+        "In use: £58.40 a litre, from Home Assistant. That is more than oil costs. Check that "
+        "it isn't in pence or cents."
+    )

@@ -91,7 +91,7 @@ async def login(request: web.Request) -> web.Response:
         raise web.HTTPUnsupportedMediaType(text="expected application/json")
     try:
         body = await request.json()
-    except ValueError as err:
+    except (ValueError, RecursionError) as err:
         auth.login_failed(request, "local", "bad_request", "invalid JSON")
         raise web.HTTPBadRequest(text="invalid JSON") from err
     if not isinstance(body, dict):
@@ -175,7 +175,7 @@ async def home_assistant_login(request: web.Request) -> web.Response:
         return refused
     try:
         body = await request.json()
-    except ValueError:
+    except (ValueError, RecursionError):
         auth.login_failed(request, method, "bad_request", "invalid JSON")
         return refused
     ticket = body.get("ticket") if isinstance(body, dict) else None
