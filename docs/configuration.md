@@ -246,7 +246,7 @@ For example, a 0.35 US gal/h nozzle at 10 bar burns 1.58 L/h. Radiate warns when
 
 | Key | Default | Meaning |
 |---|---|---|
-| `schedule_mirror` | `true` | Write each room's schedule into its TRVZB and run the valve in `auto` mode, so it follows the schedule if Radiate stops. With `false`, valves run in `heat` mode |
+| `schedule_mirror` | `true` | Write each room's schedule into its TRVZB, and run the valve in `auto` while that schedule has the setpoint Radiate wants. If Radiate stops, a valve in `auto` follows its schedule. A valve in `heat` keeps its last setpoint, which is usually 12 °C in quiet hours ([ADR-0010](adr/0010-valve-auto-only-on-schedule.md)). With `false`, valves always run in `heat` |
 | `external_keepalive_min` | 25 | Resend the room temperature at least this often. The TRVZB reverts to its own sensor after about 2 hours without one |
 
 ### monitoring
@@ -259,6 +259,8 @@ When the web UI's Devices view, and the alerts, say a device needs attention.
 | `weak_signal_lqi` | 40 | A link quality (LQI, 0 to 255) below this is a weak signal (`device.weak_signal`), 5 to 150. The Zigbee2MQTT FAQ calls a link that stays at 40 or above usually acceptable. Stacks measure LQI differently, so the view shows the number too. 100 and above reads as strong |
 
 A temperature sensor that has sent nothing for `house.sensor_max_silence_min` is reported as silent (`device.stale`).
+
+Alerts cover the devices in this file. Zigbee routers Radiate finds in Zigbee2MQTT, such as bulbs and plugs, show in the Devices view but raise no alert.
 
 ### auth
 

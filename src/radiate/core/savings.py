@@ -81,6 +81,9 @@ class RoomSample:
     drive: float  # RoomState.drive
     a_kph: float  # heating gain
     b_per_h: float  # loss rate
+    # `temperature_c` is the room sensor's. False on the TRV fallback, where it says too
+    # little about the room to count as comfort (spec 7).
+    comfort: bool = True
 
 
 @dataclass(slots=True)
@@ -135,7 +138,7 @@ class SavingsMeter:
             if t is None or not math.isfinite(t):
                 continue
             day.read_s += dt
-            if s.use in COMFORT_USES:
+            if s.use in COMFORT_USES and s.comfort:
                 day.warm_min += dt / 60.0
                 short = s.setpoint_c - WARM_TOLERANCE_K - t
                 if short > 0:

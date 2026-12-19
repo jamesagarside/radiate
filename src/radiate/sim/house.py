@@ -53,7 +53,14 @@ class SimTrv:
     heating: bool = False
     available: bool = True
     schedule: object = None  # on-device weekly schedule: callable(minute_of_day) -> setpoint
+    auto: bool = True  # `system_mode`: `auto` follows `schedule`, `heat` holds the setpoint
     _sched_value: float | None = None
+
+    def govern(self, setpoint: float, minute: int) -> None:
+        """Take Radiate's setpoint. Like a TRVZB, it stays in `auto` only while that is
+        its own schedule's setpoint, and otherwise holds it in `heat` (ADR-0010)."""
+        self.setpoint = setpoint
+        self.auto = self.schedule is None or abs(self.schedule(minute) - setpoint) < 0.25
 
     def sensed(self, now: float) -> float:
         if self.external is not None and now - self.external_set_at < 2 * 3600:
@@ -62,11 +69,12 @@ class SimTrv:
 
     def step(self, now: float, dt: float, t_room: float, t_water: float) -> None:
         if self.schedule is not None:
-            # Auto mode: a schedule transition replaces any manual setpoint.
+            # Auto mode: the TRV follows its schedule's transitions by itself.
             value = self.schedule(int((now % 86400) // 60))
             if value != self._sched_value:
                 self._sched_value = value
-                self.setpoint = value
+                if self.auto:
+                    self.setpoint = value
         target_internal = t_room + self.sensor_alpha * max(0.0, t_water - t_room)
         self.internal += (target_internal - self.internal) * (1 - math.exp(-dt / 300.0))
         s = self.sensed(now)

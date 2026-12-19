@@ -219,6 +219,8 @@ class Result:
     last_actions: Actions | None = None
     alert_minutes: dict[str, int] = field(default_factory=dict)  # measured period, by code
     first_alert_s: dict[str, float] = field(default_factory=dict)  # whole run, by code
+    # Measured minutes each room's valve was flagged as stuck, by room id.
+    stuck_min: dict[str, int] = field(default_factory=dict)
     day_summaries: list[dict] = field(default_factory=list)  # closed days from the core
     # Relay on but no TRV-fitted radiator passing water: only the bypass takes the heat.
     relay_on_s: float = 0.0
@@ -341,6 +343,7 @@ def run(
     metering: bool = True,
     dead_sensors: dict[str, float] | None = None,
     stuck_trvs: dict[str, float] | None = None,
+    room_sensor_trvs: bool = False,
 ) -> Result:
     """One closed-loop run.
 
@@ -364,6 +367,10 @@ def run(
     reading stays, ageing. `stuck_trvs`: room id to the time its TRV's reported reading
     stops changing, as a TRVZB still reporting the last external temperature it was
     sent. Together they replay a room sensor going quiet on the reference install.
+
+    `room_sensor_trvs`: each `normal` room's TRV reports the room sensor's reading as its
+    own, as a TRVZB set to `remote_temperature` does on the reference install, so nothing
+    Radiate reads shows its radiator warming.
     """
     d = disturbances or Disturbances()
     cfg = cfg or house_config()
@@ -449,6 +456,12 @@ def run(
             )
             if controller == "radiate" and alive:
                 snap = _snapshot(house, reports, minute, optimum_start, plan, room_use, metering)
+                if room_sensor_trvs:
+                    for s in ROOMS:
+                        inp = snap.rooms[s.id]
+                        if s.role is RoomRole.NORMAL and s.trv:
+                            inp.trv_temperature = inp.temperature
+                            inp.trv_on_room_sensor = True
                 for rid, at in (stuck_trvs or {}).items():
                     if house.now >= at:
                         held = stuck.setdefault(rid, snap.rooms[rid].trv_temperature)
@@ -475,6 +488,10 @@ def run(
                             res.calling_min[rid] = res.calling_min.get(rid, 0) + 1
                 if actions.day_summary is not None:
                     res.day_summaries.append(actions.day_summary)
+                if house.now >= measure_from:
+                    for rid, rs in st.rooms.items():
+                        if rs.valve.untrusted:
+                            res.stuck_min[rid] = res.stuck_min.get(rid, 0) + 1
                 for code in {a.code for a in actions.alerts}:
                     res.first_alert_s.setdefault(code, house.now)
                     if house.now >= measure_from:
@@ -598,7 +615,7 @@ def _apply(house: SimHouse, actions: Actions) -> None:
         trv = house.rooms[rid].radiator.trv
         if trv is None:
             continue
-        trv.setpoint = v.setpoint
+        trv.govern(v.setpoint, int((house.now % DAY) // 60))
         trv.opening_degree = v.opening
         trv.closing_degree = v.closing
         if v.external_temperature is not None:

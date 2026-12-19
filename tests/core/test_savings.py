@@ -30,7 +30,7 @@ from radiate.core.savings import (
 A, B = 2.0, 0.1  # heating gain K/h, loss rate 1/h
 
 
-def sample(t=18.0, setpoint=18.0, use="in_use", baseline=18.0, drive=0.0, a=A, b=B):
+def sample(t=18.0, setpoint=18.0, use="in_use", baseline=18.0, drive=0.0, a=A, b=B, comfort=True):
     return RoomSample(
         temperature_c=t,
         setpoint_c=setpoint,
@@ -39,12 +39,21 @@ def sample(t=18.0, setpoint=18.0, use="in_use", baseline=18.0, drive=0.0, a=A, b
         drive=drive,
         a_kph=a,
         b_per_h=b,
+        comfort=comfort,
     )
 
 
 def run(meter: SavingsMeter, hours: float, rooms, outdoor=5.0, baseline=True, step_s=60.0):
     for _ in range(round(hours * 3600 / step_s)):
         meter.update(step_s, outdoor_c=outdoor, baseline=baseline, rooms=rooms)
+
+
+def test_a_reading_that_is_not_the_rooms_own_counts_no_comfort_but_keeps_the_day():
+    m = SavingsMeter()
+    run(m, 2, {"bed": sample(t=15.0, setpoint=18.0, comfort=False)})
+    r = m.rooms["bed"]
+    assert r.warm_min == 0 and r.deficit_kh == 0
+    assert r.read_s == pytest.approx(2 * 3600) and r.dh_actual_kh > 0
 
 
 # --- accumulation ------------------------------------------------------------------------
