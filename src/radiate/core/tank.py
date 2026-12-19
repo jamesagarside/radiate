@@ -106,6 +106,10 @@ OTHER_CEILING_LPD = 15.0
 EXPECTED_WITHIN = 0.25  # how far off a rated draw or the boiler's recent use may be
 SWITCHED = 0.1  # less than this share of a day off or on doesn't make it another sort of day
 WEIGHTS_KEPT = 50
+# Until the usual draw is learned (about three weeks), a rating is all there is to go by. It
+# can be well out, and how much the draw varies isn't known, so a rise must be this much.
+OTHER_UNLEARNT_LPD = 3.0
+OTHER_UNLEARNT_SHARE = 0.5
 OTHER_SE = 3.5
 OTHER_BASE_WEEKS = 5
 OTHER_CLOSES = 2  # day closes in a row that show a rise, before the alert
@@ -875,7 +879,10 @@ class Tank:
             # And how much a longer stretch does.
             chance = math.hypot(line.sigma / math.sqrt(line.sxx), w * spread * math.sqrt(7 / days))
             normal = w * (most if usual is None else usual)
-            need = max(_margin(normal), OTHER_SE * chance, line.floor)
+            margin = _margin(normal)
+            if usual is None:
+                margin = max(OTHER_UNLEARNT_LPD, OTHER_UNLEARNT_SHARE * normal)
+            need = max(margin, OTHER_SE * chance, line.floor)
             here = [d.still for d in self.days if split <= d.day <= last and d.level is not None]
             if 2 * sum(here) > len(here):
                 # A sender that doesn't flicker falls a whole step at once. One step gives

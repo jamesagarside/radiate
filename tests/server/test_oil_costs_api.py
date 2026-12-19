@@ -427,3 +427,14 @@ async def test_a_leak_moves_into_unexplained_as_soon_as_the_alert_is_up():
     oil = rt.describe()["oil"]
     assert oil["month"]["unexplained"]["litres"] > 100
     assert re.search(r"losing about 3\d L", alert(rt, "oil.unexplained"))
+
+
+async def test_today_is_never_more_than_a_day_when_the_clock_jumps():
+    """After a long power cut the open day is still the old one until the next tick."""
+    rt = await settled()
+    rt.wall.t += 45 * 86400
+    day = rt.describe()["oil"]["today"]["appliances"]["range_cooker"]
+    assert day["litres"] == pytest.approx(1.4, abs=0.02)  # 06:00
+    rt.wall.t -= 50 * 86400
+    day = rt.describe()["oil"]["today"]["appliances"]["range_cooker"]
+    assert day["litres"] == pytest.approx(1.4, abs=0.02)

@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import random
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import pytest
 
@@ -531,3 +531,20 @@ def test_a_leak_that_may_be_a_one_off_still_warns_of_low_oil(seed):
     pending = [d for d in range(21, 27) if run[d].use["step_pending"]]
     assert pending and "oil.low" in run[pending[-1]].alerts
     assert str(run[pending[-1]].view["days_left_low"]) in run[pending[-1]].alerts["oil.low"]
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_a_rating_that_is_too_low_raises_nothing_while_the_draw_is_learned(seed):
+    """Until then the rating is all there is, and a label is no measurement."""
+    low = TankConfig(appliances=(replace(RANGE, rated_lpd=4.6),))
+    run = simulate(30, varies=1.0, start=1500, cfg=low, seed=seed)
+    assert not [d for d, c in run.items() if "oil.unexplained" in c.alerts]
+
+
+@pytest.mark.parametrize("rated", [4.6, 5.7, 7.3])
+@pytest.mark.parametrize("seed", range(3))
+def test_a_large_leak_on_a_new_install_is_found_within_a_week(rated, seed):
+    cfg = TankConfig(appliances=(replace(RANGE, rated_lpd=rated),))
+    run = simulate(16, start=1500, cfg=cfg, seed=seed, leak=lambda d: 30.0 * (d >= 8))
+    up = [d for d, c in run.items() if "oil.unexplained" in c.alerts]
+    assert up and 8 < up[0] <= 15

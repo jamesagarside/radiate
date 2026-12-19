@@ -738,7 +738,10 @@ class Runtime:
         local = datetime.fromtimestamp(now, ZoneInfo(self.timezone))
         label = ledger.today.day if ledger.started else local.toordinal()
         bounds = self._day_bounds(label)
-        return label, bounds[0] if bounds else now - self.driver.wall_minutes() * 60
+        if bounds is None or not bounds[0] <= now < bounds[1]:
+            # The clock has jumped past the open day, as after a long power cut.
+            return label, now - self.driver.wall_minutes() * 60
+        return label, bounds[0]
 
     def _costs_key(self) -> object:
         """What the month is shared out with, besides the days themselves."""
