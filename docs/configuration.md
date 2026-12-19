@@ -238,6 +238,26 @@ L/h = US gal/h × 3.785 × sqrt(pump pressure in bar / 7)
 
 For example, a 0.35 US gal/h nozzle at 10 bar burns 1.58 L/h. Radiate warns when the rating doesn't fit `output_kw`: when `nozzle_lph` × 10.35 × 0.85 is less than 0.6 or more than 1.5 times the output. The warning shows in the log, in `radiate check-config` and in **Settings**, and the value is still used.
 
+### tank
+
+Optional, for a tank-level sensor that Home Assistant sends to Radiate (spec section 5.6.1). Pick the sensor in the Home Assistant integration's options. The tank never changes how the heating runs. You can also change these in **Settings** > **Oil tank**, and they apply without a restart.
+
+```yaml
+tank:
+  capacity_l: 2500
+  reserve_l: 100
+  other_consumer: Range cooker
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `capacity_l` | none | How much the tank holds when full, 100 to 100000 L. It scales how big a change counts as a refill or a sudden drop. Without it, Radiate assumes about 2650 L |
+| `reserve_l` | 0 | Oil to leave in the tank, 0 to 10000 L and less than `capacity_l`. Days of oil left count down to this |
+| `resolution_l` | none | The smallest change the sensor can show, 0.1 to 500 L. Without it, Radiate learns it from the readings |
+| `other_consumer` | none | Anything else that burns oil from the same tank, such as a range cooker, in up to 40 characters. Radiate uses the name for the share the boiler doesn't explain |
+
+If the tank falls faster than the boiler burns and `other_consumer` isn't set, Radiate raises `oil.accounting_mismatch`, because the rest could be a leak. Set it only if you know of another appliance on the tank: it turns that warning off.
+
 ### store
 
 `windows` (list of `HH:MM-HH:MM`, at most four), `recovery_min` (25), `priority_over_heating` (`true`).

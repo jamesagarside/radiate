@@ -255,7 +255,8 @@ def test_metrics_with_sums_encode_like_the_official_classes():
 
 
 def test_a_day_without_savings_or_a_nozzle_sends_what_it_has():
-    summary = {**_summary(), "litres": None, "kwh": None}
+    none = dict.fromkeys(("litres", "kwh", "litres_total", "kwh_total"))
+    summary = {**_summary(), **none}
     req = metrics_request(
         [{"t": T0, "d": {"summary": summary, "estimate": None, "start": None, "end": T0}}],
         HOUSE,
@@ -264,7 +265,7 @@ def test_a_day_without_savings_or_a_nozzle_sends_what_it_has():
     assert check_metrics(req) == []
     names = {m["name"] for m in req["resourceMetrics"][0]["scopeMetrics"][0]["metrics"]}
     assert "radiate.daily.burner.time" in names
-    assert not any("savings" in n or n == "radiate.daily.oil.consumed" for n in names)
+    assert not any("savings" in n or n.startswith("radiate.daily.oil") for n in names)
 
 
 def _every_event() -> list[dict]:

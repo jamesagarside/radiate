@@ -7,6 +7,11 @@ which includes the boiler's own thermostat cycling inside a call, so litres and 
 are an upper bound; a day with both is `mixed`. Relay time and relay-basis litres are
 always reported too.
 
+`burner_hours`, `litres` and `kwh` are heating only: the savings fit compares them with
+the weather, which hot water doesn't follow. The `_total` figures add the hot-water
+store's metered firing, for anything that says how much oil the boiler used. Without
+metering the store can't be counted, and they equal the heating figures.
+
 Only what was seen counts. A relay the driver could not read counts nothing, and in a
 dry run, where Radiate does not run the boiler, relay time is not burner time and
 burns get no arrival spread: only a metered burner counts.
@@ -254,9 +259,14 @@ class Ledger:
             histogram[BURN_BUCKETS[idx]] += 1
         litres = hours * nozzle_lph if nozzle_lph else None
         metered = t.metered_s > 0
+        total_s = t.burner_s + t.store_firing_s
+        total_l = total_s / 3600 * nozzle_lph if nozzle_lph else None
 
         def h(s: float) -> float:
             return round(s / 3600, 2)
+
+        def kwh(v: float | None) -> float | None:
+            return round(v * KWH_PER_LITRE * EFFICIENCY, 1) if v is not None else None
 
         def litres_for(s: float) -> float | None:
             return round(s / 3600 * nozzle_lph, 2) if nozzle_lph else None
@@ -273,7 +283,7 @@ class Ledger:
             # Seconds missed: the relay could not be read, and Radiate was not running.
             "relay_unread_s": round(t.relay_unread_s),
             "unseen_s": round(t.unseen_s),
-            # What `burner_hours`, `litres` and `kwh` are counted from, and the seconds of
+            # What heating `burner_hours`, `litres` and `kwh` are counted from, and the seconds of
             # unmetered relay time in them (under 10 minutes a day still reads `firing`).
             "basis": ("mixed" if mixed else "firing") if metered else "relay",
             "fallback_s": round(t.fallback_s),
@@ -308,7 +318,11 @@ class Ledger:
                 "histogram": histogram,
             },
             "litres": round(litres, 2) if litres is not None else None,
-            "kwh": round(litres * KWH_PER_LITRE * EFFICIENCY, 1) if litres is not None else None,
+            "kwh": kwh(litres),
+            # Heating plus the hot-water store, where it is metered.
+            "burner_hours_total": h(total_s),
+            "litres_total": litres_for(total_s),
+            "kwh_total": kwh(total_l),
             "balance": {
                 "starts_measured": len(spreads),
                 "arrival_spread_min": round(statistics.median(spreads), 1) if spreads else None,

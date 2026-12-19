@@ -462,7 +462,7 @@ Also every tick: the day's totals so far, as cumulative monotonic sums. Each poi
 | `radiate.boiler.relay.time` | sum, cumulative, monotonic | `s` | none | Heating relay on time today, as read from the relay. |
 | `radiate.boiler.burner.time` | sum, cumulative, monotonic | `s` | none | Heating burner time today: metered firing where the relay measures power, else relay time while Radiate runs the boiler. |
 | `radiate.boiler.starts` | sum, cumulative, monotonic | `{start}` | none | Heating relay starts today. |
-| `radiate.boiler.oil.consumed` | sum, cumulative, monotonic | `L` | none | Oil burned today, from burner time and the nozzle rating. Sent only with a nozzle rating. |
+| `radiate.boiler.oil.consumed` | sum, cumulative, monotonic | `L` | none | Oil the boiler burned today for heating and the hot-water store, from burner time and the nozzle rating. Sent only with a nozzle rating. Before schema 1.2, heating only. |
 | `radiate.store.burner.time` | sum, cumulative, monotonic | `s` | none | Burner time for the hot-water store today, metered. Sent only with metering. |
 <!-- end generated: metrics-counters -->
 
@@ -485,8 +485,9 @@ When the local day closes, Radiate sends the day's summary ([spec section 5.6](s
 | `radiate.daily.relay.unread_time` | gauge | `s` | `radiate.day.partial` | Time in the day the boiler relay could not be read, so its burner time is not counted. |
 | `radiate.daily.burns` | gauge | `{burn}` | `radiate.day.partial` | Burns completed in the day. |
 | `radiate.daily.burn.mean_duration` | gauge | `min` | `radiate.day.partial` | The mean burn length. Not sent for a day without a burn. |
-| `radiate.daily.oil.consumed` | gauge | `L` | `radiate.day.partial` | Oil burned in the day. Sent only with a nozzle rating. |
-| `radiate.daily.energy` | gauge | `kW.h` | `radiate.day.partial` | Heat delivered in the day, from the oil burned at 85 % efficiency. |
+| `radiate.daily.oil.consumed` | gauge | `L` | `radiate.day.partial` | Oil the boiler burned in the day for heating and the hot-water store. Sent only with a nozzle rating. Before schema 1.2, heating only. |
+| `radiate.daily.oil.heating` | gauge | `L` | `radiate.day.partial` | Oil burned in the day for heating alone, to compare with `radiate.daily.oil.baseline`. Sent only with a nozzle rating. |
+| `radiate.daily.energy` | gauge | `kW.h` | `radiate.day.partial` | Heat delivered in the day to the radiators and the hot-water store, from the oil burned at 85 % efficiency. Before schema 1.2, heating only. |
 | `radiate.daily.balance.score` | gauge | `{score}` | `radiate.day.partial` | The balance score, 0 to 100. Not sent for a partial day or one without a measured burn. |
 | `radiate.daily.balance.arrival_spread` | gauge | `min` | `radiate.day.partial` | The median arrival spread of the day's burns. |
 | `radiate.daily.room.below_comfort` | gauge | `min` | `radiate.day.partial`, `radiate.room.id`, `radiate.room.name` | Minutes the room spent below its comfort band. |
@@ -526,7 +527,9 @@ Elastic's managed OTLP endpoint writes metrics to a time series data stream (TSD
 
 ### 1.2
 
-Added: `radiate.store.burner.on`, `radiate.store.power` and `radiate.oil.level` every minute, and `radiate.daily.burner.starts`, `radiate.daily.burner.starts_peak_hour` and `radiate.daily.relay.unread_time` for each closed day. `radiate.boiler.burner.on` is now also sent from a Shelly's power metering; before, only the simulator had it.
+- Added: `radiate.store.burner.on`, `radiate.store.power` and `radiate.oil.level` every minute, and `radiate.daily.burner.starts`, `radiate.daily.burner.starts_peak_hour` and `radiate.daily.relay.unread_time` for each closed day. `radiate.boiler.burner.on` is now also sent from a Shelly's power metering; before, only the simulator had it.
+- Added: `radiate.daily.oil.heating`, the day's oil for heating alone. Compare it with `radiate.daily.oil.baseline`, which is heating only.
+- `radiate.boiler.oil.consumed`, `radiate.daily.oil.consumed` and `radiate.daily.energy` now include the hot-water store where its burner is metered. Until 1.1 they were heating only, so expect a step up on the day you update.
 
 ### 1.0
 

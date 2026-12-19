@@ -1,18 +1,29 @@
-"""The oil tank model (radiate.core.tank): level, refills, burn rate and days left."""
+"""The oil tank model (radiate.core.tank): level, refills, measured use, days left, the
+boiler's share, the burn rate and alerts."""
 
 from __future__ import annotations
 
+import random
+
+import pytest
+
 from radiate.core.tank import (
     FIT_MIN_DAYS,
+    JUMP_HOLD_S,
     STALE_S,
     WINDOW_S,
     Tank,
+    TankDay,
+    limits,
     recent_firing_hours,
 )
+from radiate.core.types import TankConfig
 
 H = 3600.0
 DAY = 86400.0
 T0 = 1_796_000_000.0  # a wall-clock time; only differences matter
+STEP = 22.0  # the reference sender's 1 cm
+CFG = TankConfig()
 
 
 def iso(t: float) -> str:
@@ -40,37 +51,59 @@ def feed(tank: Tank, values: list[float], start: float, step: float = 0.5 * H) -
     return t
 
 
+def levels(tank: Tank, values: list[float | None], hours: list[float] | None = None) -> None:
+    """Closed days with these levels, from day 1000, fully metered at `hours` each."""
+    hours = hours or [1.0] * len(values)
+    tank.days = [
+        TankDay(1000 + i, v, h, True) for i, (v, h) in enumerate(zip(values, hours, strict=True))
+    ]
+
+
+def codes(tank: Tank, view: dict, now: float) -> list[str]:
+    return [r.code for r in tank.alerts(view, now)]
+
+
 # --- readings and the level ---------------------------------------------------------
 
 
-def test_the_level_is_the_median_and_wild_readings_do_not_move_it():
+def test_wild_readings_do_not_move_the_level():
     # The reference sender on its first evening: 2034 and 2212 among readings near 1034.
     tank = Tank()
-    feed(tank, [868, 863, 856, 2034, 2212, 1034, 1056, 1034, 1034], T0)
-    assert tank.level() == 1034
-    view = tank.view(T0 + 5 * H, [], 0.6, iso)
-    assert view["level_litres"] == 1034
+    end = feed(tank, [868, 863, 856, 2034, 2212, 1034, 1056, 1034, 1034], T0)
+    tank.report(1034, end, end, None)
+    view = tank.view(end, [], 0.6, iso)
+    assert 1034 <= view["level_litres"] <= 1041
     assert view["noisy_readings"] == 5  # 856 to 868 as well as 2034 and 2212
     assert view["refills"] == []
+
+
+def test_the_level_is_weighted_by_time_not_by_readings():
+    # 19 December: five readings of 989 in 7 hours, then 967 for 17 hours in two.
+    tank = Tank()
+    feed(tank, [989, 988.9, 989, 988.9, 989], T0, 7 * H / 5)
+    tank.report(967, T0 + 7 * H, T0 + 7 * H, None)
+    tank.report(967, T0 + 24 * H, T0 + 24 * H, None)
+    assert tank.level == pytest.approx((7 * 989 + 17 * 967) / 24, abs=0.1)
 
 
 def test_too_few_readings_give_no_level():
     tank = Tank()
     feed(tank, [1034, 1036], T0)
-    assert tank.level() is None
-    assert tank.view(T0 + H, [], 0.6, iso)["level_litres"] is None
+    view = tank.view(T0 + H, [], 0.6, iso)
+    assert view["level_litres"] is None and view["stale"] is True
 
 
-def test_repeats_old_and_implausible_readings_are_ignored():
+def test_a_newer_repeat_is_taken_and_an_old_or_implausible_reading_is_not():
     tank = Tank()
     assert tank.report(1034, T0, T0, None)
-    assert not tank.report(1034, T0, T0 + 900, None)  # heartbeat: same measured_at
-    assert not tank.report(1030, T0 - 60, T0 + 900, None)  # older than the last
-    assert not tank.report(-5, T0 + 60, T0 + 900, None)
-    assert not tank.report(float("nan"), T0 + 60, T0 + 900, None)
+    assert not tank.report(1034, T0, T0 + 900, None)  # the same reading again
+    assert tank.report(1034, T0 + 900, T0 + 900, None)  # the same level, measured later
+    assert not tank.report(1030, T0 + 60, T0 + 900, None)  # older than the last
+    assert not tank.report(-5, T0 + 960, T0 + 1800, None)
+    assert not tank.report(float("nan"), T0 + 960, T0 + 1800, None)
     fresh = Tank()
     assert not fresh.report(1034, T0 - WINDOW_S - 1, T0, None)  # no backfill
-    assert len(tank.readings) == 1
+    assert len(tank.readings) == 2
 
 
 def test_a_reading_from_the_future_counts_as_now():
@@ -79,16 +112,30 @@ def test_a_reading_from_the_future_counts_as_now():
     assert tank.readings[-1][0] == T0
 
 
-def test_readings_older_than_the_window_drop_out_and_the_level_goes_stale():
+def test_a_level_unchanged_for_30_hours_stays_and_is_not_stale():
     tank = Tank()
-    feed(tank, [1000, 1000, 1000], T0)
-    tank.report(900, T0 + WINDOW_S + 2 * H, T0 + WINDOW_S + 2 * H, None)
-    assert [v for _, v in tank.readings] == [900]
-    later = T0 + WINDOW_S + 2 * H + STALE_S + 1
-    assert tank.view(later, [], None, iso)["stale"] is True
+    end = feed(tank, [967] * 121, T0, 0.25 * H) - 0.25 * H
+    assert end == T0 + 30 * H
+    view = tank.view(end, [], None, iso)
+    assert view["level_litres"] == 967 and view["stale"] is False
+    assert len(tank.readings) < 100  # the window, not all of it
 
 
-def test_measured_since_is_the_first_reading_and_survives_forget():
+def test_the_last_level_is_kept_and_marked_stale_when_readings_stop():
+    tank = Tank()
+    end = feed(tank, [1000, 1000, 1000], T0)
+    assert tank.view(end + STALE_S / 2, [], None, iso)["stale"] is False
+    view = tank.view(end + 30 * H, [], None, iso)
+    assert view["level_litres"] == 1000 and view["stale"] is True
+    tank.close_day(summary(1, 1.0), end + 30 * H)
+    assert tank.days[-1].level is None  # a stale level is not that day's
+    # One reading after the gap brings it back.
+    tank.report(978, end + 30 * H, end + 30 * H, None)
+    view = tank.view(end + 30 * H, [], None, iso)
+    assert view["level_litres"] == 1000 and view["stale"] is False
+
+
+def test_forgetting_the_entity_drops_the_level_and_keeps_the_history():
     tank = Tank()
     feed(tank, [1000, 1000, 1000], T0)
     tank.forget()
@@ -98,103 +145,153 @@ def test_measured_since_is_the_first_reading_and_survives_forget():
     assert view["source"] is None
 
 
-# --- refills -----------------------------------------------------------------------
+def test_the_sensor_step_is_learned_or_configured():
+    tank = Tank()
+    assert tank.resolution(CFG) == 22.0  # nothing seen yet
+    feed(tank, [1034, 1012, 1012, 1034, 990, 967], T0)
+    assert tank.resolution(CFG) == 22.0
+    feed(tank, [962], T0 + 4 * H)
+    assert tank.resolution(CFG) == 5.0
+    assert tank.resolution(TankConfig(resolution_l=10)) == 10.0
 
 
-def test_three_agreeing_high_readings_are_a_refill():
+def test_thresholds_scale_with_the_tank_and_the_sensor():
+    ref = limits(CFG)
+    assert (ref.noise, ref.refill, ref.agree) == (150, 200, 60)
+    big = limits(TankConfig(capacity_l=5300))
+    assert (big.noise, big.refill, big.agree) == (300, 400, 60)
+    # Never within the sensor's own flicker.
+    small = limits(TankConfig(capacity_l=600, resolution_l=44))
+    assert (small.noise, small.refill, small.agree) == (132, 176, 120)
+
+
+# --- refills and sudden drops ---------------------------------------------------------
+
+
+def test_high_readings_that_agree_and_hold_are_a_refill():
     tank = Tank()
     t = feed(tank, [600, 602, 598, 600], T0)
-    feed(tank, [1800, 1810, 1795], t)
-    assert len(tank.refills) == 1
-    r = tank.refills[0]
-    assert (r.before, r.after) == (600, 1800)
-    assert tank.level() == 1800  # the window restarted at the new level
-    last = tank.view(t + 2 * H, [], None, iso)["last_refill"]
-    assert last["added_litres"] == 1200
+    feed(tank, [1800, 1810, 1795, 1800, 1800, 1800], t)
+    assert tank.refills == [] and tank.level == pytest.approx(600, abs=1)  # 2.5 hours in
+    tank.report(1800, t + JUMP_HOLD_S, t + JUMP_HOLD_S, None)
+    (r,) = tank.refills
+    assert r.at == t and r.before == pytest.approx(600, abs=1) and r.after == 1800
+    assert tank.level == pytest.approx(1800, abs=3)  # the window restarted at the new level
+    last = tank.view(t + 4 * H, [], None, iso)["last_refill"]
+    assert last["added_litres"] == pytest.approx(1200, abs=1)
+
+
+def test_a_wild_reading_repeated_by_the_heartbeat_is_not_a_refill():
+    tank = Tank()
+    t = feed(tank, [1034] * 20, T0)
+    t = feed(tank, [2212] * 8, t, 0.25 * H)  # two hours of the same wild reading
+    feed(tank, [1034] * 4, t)
+    assert tank.refills == [] and tank.level == 1034
 
 
 def test_high_readings_that_disagree_are_not_a_refill():
     tank = Tank()
     t = feed(tank, [1034, 1034, 1056, 1034], T0)
-    feed(tank, [2034, 2212, 1500], t)
+    feed(tank, [2034, 2212, 1500] * 4, t)
     assert tank.refills == []
-    assert tank.level() == 1056
+    assert 1034 <= tank.level <= 1056
 
 
-# --- burn rate ---------------------------------------------------------------------
-
-
-def run_days(tank: Tank, days: int, lph: float, hours_per_day: float, start_level: float) -> None:
-    """`days` whole metered days burning `lph`, with readings every half hour."""
-    level = start_level
-    t = T0
-    for d in range(days + 1):
-        if d > 0:
-            level -= lph * hours_per_day
-        # Noise of up to +-20 L around the true level, and one wild reading a day.
-        values = [level + ((i * 7) % 41 - 20) for i in range(47)] + [level + 1100]
-        for v in values:
-            tank.report(v, t, t, "sensor.oil_tank_litres")
-            t += 0.5 * H
-        tank.close_day(summary(1000 + d, hours_per_day * 0.8, hours_per_day * 0.2), t)
-
-
-def test_the_burn_rate_waits_for_three_weeks():
+def test_a_refill_while_readings_were_away_is_found():
     tank = Tank()
-    run_days(tank, FIT_MIN_DAYS - 1, 0.7, 4.0, 1500)
-    fit = tank.fit()
-    assert fit.status == "learning"
-    assert fit.days == FIT_MIN_DAYS - 1
+    t = feed(tank, [300] * 4, T0) + 48 * H
+    feed(tank, [2200] * 8, t)
+    assert tank.refills[0].before == 300 and tank.level == 2200
 
 
-def test_the_burn_rate_is_learned_from_level_and_firing_hours():
+def test_a_sudden_drop_is_recorded_and_raises_an_alert_for_three_days():
     tank = Tank()
-    run_days(tank, 28, 0.7, 8.0, 1500)
-    fit = tank.fit()
-    assert fit.status == "learned"
-    assert abs(fit.lph - 0.7) < 0.03
-    view = tank.view(T0 + 30 * DAY, [], 0.6, iso)
-    assert view["burn_rate"]["ratio"] == round(fit.lph / 0.6, 3)
+    t = feed(tank, [1200] * 60, T0)
+    end = feed(tank, [900] * 8, t)
+    assert tank.drops[0].before == 1200 and tank.level == 900
+    view = tank.view(end, [], None, iso)
+    assert view["last_drop"]["lost_litres"] == 300
+    assert codes(tank, view, end) == ["oil.sudden_drop"]
+    assert codes(tank, view, end + 4 * DAY) == []
+    feed(tank, [2000] * 8, end)
+    assert codes(tank, tank.view(end + 4 * H, [], None, iso), end + 4 * H) == []
 
 
-def test_too_small_a_drop_is_still_learning():
+def test_wild_first_readings_are_not_a_sudden_drop():
     tank = Tank()
-    run_days(tank, 28, 0.7, 0.5, 1500)  # 0.35 L a day: under 10 L in four weeks
-    assert tank.fit().status == "learning"
+    t = feed(tank, [2212] * 3, T0)
+    feed(tank, [1034] * 8, t)
+    assert tank.drops == [] and tank.level == 1034
 
 
-def test_an_implausible_rate_is_not_reported_as_learned():
+# --- measured use ----------------------------------------------------------------------
+
+
+def test_measured_use_needs_three_days_and_two_steps():
     tank = Tank()
-    run_days(tank, 28, 8.0, 1.0, 1500)
-    fit = tank.fit()
-    assert fit.status == "implausible"
+    levels(tank, [1000, 980, 960])
+    assert tank.use(CFG).status == "waiting"
+    levels(tank, [1000, 995, 990, 985, 980])
+    assert tank.use(CFG).status == "waiting"  # 20 L: under two steps
+    levels(tank, [1000, 985, 970, 955])
+    use = tank.use(CFG)
+    assert use.status == "provisional" and use.rate == 15
+    assert (use.low, use.high) == (4, 26)  # 1.5 steps over 3 days
+    assert (use.days, use.drop_l) == (3, 45)
 
 
-def test_a_refill_or_partial_day_starts_a_new_run():
+def test_measured_use_is_measured_from_five_steps():
     tank = Tank()
-    run_days(tank, 28, 0.7, 4.0, 1500)
-    tank.days[-3].refill = True
-    fit = tank.fit()
-    assert fit.days == 2
-    assert fit.status == "learning"
-    tank = Tank()
-    run_days(tank, 28, 0.7, 4.0, 1500)
-    tank.close_day(summary(2000, 4.0, partial=True), T0 + 40 * DAY)
-    assert tank.days[-1].whole is False
-    assert tank.fit().days == 0
+    levels(tank, [1000 - 10 * i for i in range(12)])
+    use = tank.use(CFG)
+    assert use.status == "measured" and use.rate == 10
 
 
-def test_a_relay_basis_day_is_not_whole():
+def test_measured_use_ignores_whether_days_were_metered_and_odd_levels():
     tank = Tank()
-    tank.close_day(summary(1, 3.0, basis="relay", burner={"metered": False}), T0)
-    assert tank.days[0].whole is False
-    assert tank.days[0].firing_h is None
+    levels(tank, [1000 - 10 * i for i in range(12)])
+    for i in (2, 5, 6):
+        tank.days[i] = TankDay(1000 + i, tank.days[i].level, None, False)
+    tank.days[4].level = None
+    tank.days[8].level = 1100.0
+    assert tank.use(CFG).rate == pytest.approx(10, abs=1.5)
+
+
+def test_measured_use_starts_again_at_a_refill_and_looks_back_28_days():
+    tank = Tank()
+    levels(tank, [500 - 10 * i for i in range(5)] + [2000 - 20 * i for i in range(10)])
+    tank.days[5].jump = True
+    use = tank.use(CFG)
+    assert use.rate == 20 and use.first_day == 1005
+    levels(tank, [2500 - 40 * i for i in range(20)] + [1740 - 5 * i for i in range(29)])
+    use = tank.use(CFG)
+    assert use.rate == 5 and use.days == 28
+
+
+def test_a_wandering_level_widens_the_range():
+    steady, wandering = Tank(), Tank()
+    cfg = TankConfig(resolution_l=1)
+    levels(steady, [1000 - 10 * i for i in range(12)])
+    levels(wandering, [1000 - 10 * i + (15 if i % 2 else -15) for i in range(12)])
+    a, b = steady.use(cfg), wandering.use(cfg)
+    assert b.high - b.low > 5 * (a.high - a.low)
 
 
 # --- days left ---------------------------------------------------------------------
 
 
-def test_days_left_from_the_nozzle_rating_and_the_ledgers_last_week():
+def test_days_left_come_from_the_measured_fall_less_the_reserve():
+    tank = Tank()
+    levels(tank, [1077 - 7 * i for i in range(12)])
+    tank.level = tank.level_at = 1000.0
+    view = tank.view(T0, [summary(d, 1.0) for d in range(7)], 1.6, iso, TankConfig(reserve_l=300))
+    assert view["use_rate"] == "measured" and view["use_litres_per_day"] == 7
+    assert view["days_left"] == 100  # (1000 - 300) / 7
+    assert view["days_left_low"] == 70 and view["days_left_high"] == 175
+    assert view["reserve_litres"] == 300
+
+
+def test_days_left_from_the_nozzle_rating_until_the_fall_is_measured():
     tank = Tank()
     feed(tank, [1000, 1000, 1000], T0)
     history = [summary(d, 3.0, 1.0) for d in range(7)]
@@ -202,7 +299,20 @@ def test_days_left_from_the_nozzle_rating_and_the_ledgers_last_week():
     assert view["use_litres_per_day"] == 2.0
     assert view["use_rate"] == "nozzle"
     assert view["use_days"] == 7
-    assert view["days_left"] == 500.0
+    assert view["days_left"] == 500
+    assert view["days_left_low"] is None and view["days_left_high"] is None
+    assert view["measured_use"]["litres_per_day"] is None
+
+
+def test_no_days_left_from_a_boiler_estimate_the_tank_rules_out():
+    # The boiler counted at 20 L a day, but the tank has hardly moved for ten days.
+    tank = Tank()
+    levels(tank, [1000 - i for i in range(11)], [10.0] * 11)
+    tank.level = 990.0
+    view = tank.view(T0, [summary(d, 10.0) for d in range(7)], 2.0, iso)
+    assert view["measured_use"]["status"] == "waiting"
+    assert view["days_left"] is None and view["use_rate"] is None
+    assert view["mismatch"] == "slower"
 
 
 def test_days_left_needs_a_rate():
@@ -223,16 +333,224 @@ def test_recent_use_skips_partial_and_unmetered_days():
     assert recent_firing_hours(history) == [2.0, 5.0]
 
 
+def test_low_oil_alert_holds_until_there_is_clearly_more():
+    tank = Tank()
+    levels(tank, [400 - 10 * i for i in range(12)])
+    low_at = tank.use(CFG).high
+
+    def alerts(days: float) -> list[str]:
+        tank.level = days * low_at
+        return codes(tank, tank.view(T0, [], None, iso), T0)
+
+    assert alerts(22) == []
+    assert alerts(20) == ["oil.low"]
+    assert alerts(22) == ["oil.low"]  # no flapping at the threshold
+    assert alerts(25) == []
+
+
+# --- the boiler's share ---------------------------------------------------------------
+
+
+def test_the_share_the_boiler_does_not_explain():
+    tank = Tank()
+    levels(tank, [1076 - 7.6 * i for i in range(16)], [1.25] * 16)
+    tank.days[6] = TankDay(1006, tank.days[6].level, None, False)  # not metered throughout
+    tank.level = 960.0
+    view = tank.view(T0, [], 1.6, iso)
+    shares = view["shares"]
+    assert shares["boiler_litres_per_day"] == 2.0
+    assert shares["other_litres_per_day"] == 5.6
+    assert shares["other_low"] == pytest.approx(3.4) and shares["other_high"] == 7.8
+    assert shares["boiler_ratio"] == 0.26 and shares["other_name"] is None
+    assert view["mismatch"] == "faster"
+    (alert,) = tank.alerts(view, T0)
+    assert alert.code == "oil.accounting_mismatch"
+    assert "8 L a day" in alert.message and "about 2 L" in alert.message
+    assert "range cooker" in alert.message and "leak" in alert.message
+
+
+def test_a_named_appliance_explains_the_share():
+    tank = Tank()
+    levels(tank, [1076 - 7.6 * i for i in range(16)], [1.25] * 16)
+    view = tank.view(T0, [], 1.6, iso, TankConfig(other_consumer="Range cooker"))
+    assert view["shares"]["other_name"] == "Range cooker"
+    assert view["mismatch"] == "faster"
+    assert tank.alerts(view, T0) == []
+
+
+def test_no_mismatch_when_the_boiler_explains_the_fall():
+    tank = Tank()
+    levels(tank, [1500 - 7 * i for i in range(29)], [4.0] * 29)
+    for nozzle in (1.4, 1.75, 2.1):  # right, or out by a quarter or so
+        assert tank.view(T0, [], nozzle, iso)["mismatch"] is None
+
+
+# --- burn rate ---------------------------------------------------------------------
+
+
+def burn(tank: Tank, days: int, lph: float, standing: float = 0.0, scale: float = 5.0) -> None:
+    """Days whose firing hours vary, with levels as they stand at midday."""
+    rng = random.Random(4)
+    level, values, hours = 2500.0, [], []
+    for _ in range(days):
+        h = rng.uniform(0, 2 * scale)
+        values.append(level - (h * lph + standing) / 2)
+        hours.append(h)
+        level -= h * lph + standing
+    levels(tank, values, hours)
+
+
+def test_the_burn_rate_waits_for_three_weeks():
+    tank = Tank()
+    assert tank.fit(CFG).status == "waiting"
+    burn(tank, FIT_MIN_DAYS - 1, 1.6, scale=8)
+    fit = tank.fit(CFG)
+    assert fit.status == "learning" and fit.days == FIT_MIN_DAYS - 1
+    assert fit.lph is None
+    burn(tank, FIT_MIN_DAYS, 1.6, scale=10)
+    assert tank.fit(CFG).status == "learned"
+
+
+def test_the_burn_rate_leaves_out_what_another_appliance_draws():
+    tank = Tank()
+    burn(tank, 40, 1.6, standing=5.6, scale=6)
+    fit = tank.fit(CFG)
+    assert fit.status == "learned"
+    assert fit.lph == pytest.approx(1.6, abs=0.01)
+    assert fit.standing_lpd == pytest.approx(5.6, abs=0.05)
+    view = tank.view(T0, [], 1.5, iso)
+    assert view["burn_rate"]["ratio"] == round(fit.lph / 1.5, 3)
+    assert view["burn_rate"]["standing_litres_per_day"] == pytest.approx(5.6, abs=0.05)
+
+
+@pytest.mark.parametrize("kw", [{"partial": True}, {"basis": "mixed"}, {"burner": {}}])
+def test_a_day_not_metered_throughout_is_left_out_and_the_run_goes_on(kw):
+    tank = Tank()
+    burn(tank, 40, 1.6, standing=3.0, scale=6)
+    tank.close_day(summary(1, 2.0, **kw), T0)
+    bad = tank.days.pop()
+    assert bad.whole is False and bad.firing_h is None
+    tank.days[20] = TankDay(1020, tank.days[20].level, bad.firing_h, bad.whole)
+    fit = tank.fit(CFG)
+    assert fit.status == "learned" and fit.days == 39
+    assert fit.lph == pytest.approx(1.6, abs=0.01)
+
+
+def test_a_refill_starts_the_burn_rate_again():
+    tank = Tank()
+    burn(tank, 40, 1.6, scale=6)
+    tank.days[-3].jump = True
+    fit = tank.fit(CFG)
+    assert fit.status == "learning" and fit.days == 2
+
+
+def test_days_all_alike_cannot_tell_the_burner_from_another_appliance():
+    tank = Tank()
+    levels(tank, [2000 - 10 * i for i in range(40)], [4.0] * 40)
+    fit = tank.fit(CFG)
+    assert fit.status == "learning" and fit.lph is None
+
+
+def test_too_small_a_drop_is_still_learning():
+    tank = Tank()
+    burn(tank, 28, 1.6, scale=0.5)  # under 25 L in four weeks
+    assert tank.fit(CFG).status == "learning"
+
+
+def test_a_rate_no_burner_has_is_a_mismatch_and_says_so():
+    tank = Tank()
+    burn(tank, 40, 9.0, scale=3)
+    fit = tank.fit(CFG, 1.6)
+    assert fit.status == "mismatch" and fit.lph == pytest.approx(9.0, abs=0.1)
+    # Even with the other appliance named, which silences `faster`.
+    view = tank.view(T0, [], 1.6, iso, TankConfig(other_consumer="Range cooker"))
+    assert view["burn_rate"]["ratio"] is None
+    (alert,) = tank.alerts(view, T0)
+    assert alert.code == "oil.accounting_mismatch" and "nozzle rating" in alert.message
+    assert tank.fit(CFG, 8.0).status == "learned"  # a big boiler
+
+
+# --- the live pattern --------------------------------------------------------------
+
+
+def replay(days: int, seed: int, cfg: TankConfig = CFG) -> list[tuple[dict, list[str]]]:
+    """December 2026: the tank falls 7.6 L a day and the boiler burns 2.0 L of it. The
+    sender shows whole centimetres (22 L), flickers between two of them, and Home
+    Assistant repeats its last reading every 15 minutes. Radiate restarts on day 6, which
+    is then partial. Gives (view, alert codes) as each day closes."""
+    rng = random.Random(seed)
+    tank, history, out, level, nozzle = Tank(), [], [], 1049.0, 1.64
+    shown = level
+    for d in range(1, days + 1):
+        hours = max(0.1, rng.gauss(2.0 / nozzle, 0.6))
+        start = T0 + (d - 1) * DAY
+        for q in range(96):
+            at = start + q * 900
+            level -= (hours * nozzle + 5.6) / 96
+            if q % 2 == 0:
+                shown = round(level / STEP + rng.gauss(0, 0.35)) * STEP
+            assert tank.report(shown, at, at, "sensor.oil_tank_litres", cfg)
+        s = summary(1000 + d, hours * 0.65, hours * 0.35, partial=d == 6)
+        history = [*history, s][-7:]
+        if d == 6:
+            tank = Tank.restore(tank.dump())
+        now = start + DAY
+        tank.close_day(s, now)
+        view = tank.view(now, history, nozzle, iso, cfg)
+        out.append((view, codes(tank, view, now)))
+    return out
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_the_live_pattern(seed):
+    days = replay(20, seed)
+    for view, _ in days:
+        use, bounds = view["use_litres_per_day"], view["measured_use"]
+        assert view["stale"] is False and view["level_litres"] is not None
+        if bounds["litres_per_day"] is not None:
+            assert view["use_rate"] == "measured" and use == bounds["litres_per_day"]
+    view, alerts = days[9]
+    assert 5 <= view["measured_use"]["litres_per_day"] <= 10
+    assert 95 <= view["days_left"] <= 195
+    assert view["days_left_low"] < view["days_left"] < view["days_left_high"]
+    assert view["shares"]["boiler_litres_per_day"] == pytest.approx(2.0, abs=0.6)
+    assert alerts == ["oil.accounting_mismatch"]
+    view, alerts = days[-1]
+    assert view["measured_use"]["status"] == "measured"
+    assert view["burn_rate"]["status"] == "learning" and view["burn_rate"]["days"] == 19
+    assert alerts == ["oil.accounting_mismatch"]
+
+
+def test_the_live_pattern_with_the_cooker_named():
+    assert all(not a for _, a in replay(12, 1, TankConfig(other_consumer="Range cooker")))
+
+
 # --- persistence -------------------------------------------------------------------
 
 
 def test_dump_and_restore():
     tank = Tank()
-    t = feed(tank, [600, 602, 598, 600], T0)
-    feed(tank, [1800, 1810, 1795], t)
-    tank.close_day(summary(5, 2.0), t + H)
+    t = feed(tank, [1200] * 60, T0)
+    t = feed(tank, [900] * 8, t)
+    feed(tank, [1800] * 8, t)
+    tank.close_day(summary(5, 2.0), t + 4 * H)
+    assert tank.refills and tank.drops and tank.steps == []
     again = Tank.restore(tank.dump())
     assert again == tank
+
+
+def test_restore_of_a_tank_saved_by_1_2_works_out_its_level():
+    data = {
+        "readings": [[T0, 989.0], [T0 + 7 * H, 967.0], [T0 + 24 * H, 967.0]],
+        "source": "sensor.oil_tank_litres",
+        "first_at": T0,
+        "days": [[739930, 1012, 1.2, True, False]],
+        "refills": [],
+        "refilled": False,
+    }
+    tank = Tank.restore(data)
+    assert tank.level == pytest.approx((7 * 989 + 17 * 967) / 24)
+    assert tank.days == [TankDay(739930, 1012, 1.2, True)]
 
 
 def test_restore_of_unusable_data_is_an_empty_tank():

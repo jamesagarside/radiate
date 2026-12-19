@@ -127,6 +127,7 @@ def apply_live(rt: Runtime, site: SiteConfig) -> None:
         cfg,
         boiler=new.boiler,
         store=new.store,
+        tank=new.tank,
         suggestions=new.suggestions,
         balancing=new.balancing,
         quiet_hours=new.quiet_hours,

@@ -537,7 +537,7 @@ class Runtime:
         """A tank level in litres from Home Assistant, or None to forget the entity.
 
         `measured_at` is wall-clock seconds, or None for now. Returns whether the
-        reading was taken (radiate.core.tank ignores repeats and old readings).
+        reading was taken (radiate.core.tank ignores one no newer than the last).
         """
         now = self.wall()
         if litres is None:
@@ -545,7 +545,11 @@ class Runtime:
             taken = True
         else:
             taken = self.tank.report(
-                float(litres), now if measured_at is None else measured_at, now, source
+                float(litres),
+                now if measured_at is None else measured_at,
+                now,
+                source,
+                self.cfg.tank,
             )
         if taken:
             self._save_tank()
@@ -556,13 +560,20 @@ class Runtime:
             self.store.put(TANK_KEY, self.tank.dump(), wall=self.wall())
 
     def oil_tank_view(self) -> dict:
-        """The tank for `state`: level, days left, burn rate and refills."""
+        """The tank for `state`: level, measured use, days left, shares and refills."""
         return self.tank.view(
             self.wall(),
             self.state.ledger.history,
             self.cfg.boiler.nozzle_lph,
             lambda t: local_iso(t, self.timezone),
+            self.cfg.tank,
         )
+
+    def _tank_alerts(self) -> list[Reason]:
+        """Oil running low, a sudden drop, or a fall the boiler doesn't explain."""
+        if self.tank.first_at is None:
+            return []  # no tank sensor
+        return self.tank.alerts(self.oil_tank_view(), self.wall())
 
     def _apply_outdoor(self, snap: Snapshot) -> None:
         """Choose the outdoor temperature the core gets (radiate.core.outdoor). With the
@@ -1496,6 +1507,7 @@ class Runtime:
             extra.append(self.outdoor.alert)
         if self._save_failures >= FAILURES_BEFORE_ALERT:
             extra.append(SAVE_FAILED)
+        extra.extend(self._tank_alerts())
         actions.alerts.extend(extra)
         wall = self.wall()
         observed = self._observed() if compact is not None else None
@@ -1644,7 +1656,7 @@ class Runtime:
         }
         nozzle = self.cfg.boiler.nozzle_lph
         if nozzle:
-            totals["litres"] = round(t.burner_s / 3600 * nozzle, 3)
+            totals["litres"] = round((t.burner_s + t.store_firing_s) / 3600 * nozzle, 3)
         if t.metered_s > 0 or t.store_firing_s > 0:
             totals["store_burner_s"] = round(t.store_firing_s, 1)
         local = datetime.fromtimestamp(wall, ZoneInfo(self.timezone))
