@@ -569,19 +569,6 @@ def test_a_relight_after_midnight_belongs_to_the_new_day():
     assert relights(ledger) == 1  # at 45: the call's first lighting was yesterday
 
 
-def test_relights_before_a_restart_are_kept_at_least_in_part():
-    """The saved state holds starts, not relights. The day's burner starts less its relay
-    starts tends to be too few, so the count goes on from there."""
-    ledger = Ledger()
-    end = calls(ledger, [(), TWO_RELIGHTS, TWO_RELIGHTS])
-    assert relights(ledger) == 4
-    restored = Ledger(started=True, last_t=ledger.last_t, resumed=True)
-    restored.today.burner_starts = ledger.today.burner_starts
-    restored.today.starts = list(ledger.today.starts)
-    calls(restored, [(), TWO_RELIGHTS], start=end + 5)
-    assert relights(restored) == 4 + 2
-
-
 def lost_power(relay_on, live=True, store=False):
     """Two hours with the power readings missing from minute 30 to 75."""
     ledger = Ledger()
@@ -648,6 +635,7 @@ def test_relay_time_is_not_burner_time_while_there_is_no_heat(no_heat, hours):
     s = ledger.summary(1.0)
     assert s["burner_hours"] == s["litres"] == hours and s["relay_hours"] == 2.0
     assert s["partial"] is no_heat
+    assert s["no_heat_s"] == (7200 if no_heat else 0)  # left out, so a false alert shows
     assert s["relay_unread_s"] == 0  # it was read: no alert says otherwise
 
 
@@ -667,6 +655,7 @@ def test_a_metered_lockout_is_certain():
         )
     s = ledger.summary(1.0)
     assert s["basis"] == "firing" and s["burner_hours"] == 0.0 and s["partial"] is False
+    assert s["no_heat_s"] == 0
 
 
 def test_the_day_after_a_lockout_is_whole_again():

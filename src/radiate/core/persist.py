@@ -47,7 +47,9 @@ from .types import BoilerState, HouseConfig
 # version before to `MIGRATIONS`, with a fixture of the old format in tests/core/fixtures.
 # 1: before provenance. 2: each room's `learned` provenance. 3: the day's burner starts for
 # either circuit (`lit`, `lit_recent`) and unread relay time (`relay_unread_s`).
-VERSION = 3
+# 4: the day's relights, whether the burner has lit in the call under way (`call_lit`) and
+# relay time left out during a no-heat alert (`no_heat_s`).
+VERSION = 4
 # Models carried over by a migration that cannot say how they were learned are trusted
 # less: this share of the prior variance goes back (as a re-learn adds, `relearn`).
 CARRY_OVER_DISCOUNT = 0.3
@@ -63,6 +65,7 @@ _LEDGER_SECONDS = (
     "metered_s",
     "store_firing_s",
     "relay_unread_s",
+    "no_heat_s",
     "both_s",
 )
 
@@ -166,6 +169,8 @@ def _dump_ledger(st: EngineState, now: float) -> dict[str, Any]:
         **{k: getattr(t, k) for k in _LEDGER_SECONDS},
         "burner_starts": t.burner_starts,
         "store_starts": t.store_starts,
+        "relights": t.relights,
+        "call_lit": led.call_lit,
         "starts": [_age(s, now) for s in t.starts],
         "lit": [_age(s, now) for s in t.lit],
         "lit_recent": [_age(s, now) for s in led.lit_recent],
@@ -204,10 +209,11 @@ def _load_ledger(st: EngineState, raw: Any, now: float, elapsed: float) -> None:
         v = raw.get(k)
         if isinstance(v, (int, float)) and math.isfinite(v) and v >= 0:
             setattr(t, k, float(v))
-    for k in ("burner_starts", "store_starts"):
+    for k in ("burner_starts", "store_starts", "relights"):
         v = raw.get(k)
         if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
             setattr(t, k, v)
+    led.call_lit = raw.get("call_lit") is not False
     t.starts = _times(raw.get("starts"), now, elapsed)
     t.lit = _times(raw.get("lit"), now, elapsed)
     led.lit_recent = _times(raw.get("lit_recent"), now, elapsed)
@@ -493,12 +499,29 @@ def _from_v2(data: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _from_v3(data: dict[str, Any]) -> dict[str, Any]:
+    """Version 3 to 4: the day's accounting gains its relights, whether the burner has lit in
+    the call under way, and relay time left out during a no-heat alert. Burner starts less
+    relay starts stands in for the relights, as before: a call the burner never lit in takes
+    one away. The burner's next lighting is taken to be the call's first."""
+    out = copy.deepcopy(data)
+    accounting = out.get("accounting")
+    if isinstance(accounting, dict):
+        starts = accounting.get("starts")
+        calls = len(starts) if isinstance(starts, list) else 0
+        relights = max(0, _int(accounting.get("burner_starts")) - calls)
+        accounting.update(relights=relights, call_lit=False, no_heat_s=0.0)
+    out["version"] = 4
+    return out
+
+
 # Saved version to (a function that returns the next version's shape, what it means for
 # the house). Each is tested from a fixture of what that version wrote
 # (tests/core/fixtures/engine_v<N>*.json).
 MIGRATIONS: dict[int, tuple[Callable[[dict[str, Any]], dict[str, Any]], str]] = {
     1: (_from_v1, "models learned before Radiate recorded how are trusted less"),
     2: (_from_v2, "learning is kept, and today's burner starts are counted from now on"),
+    3: (_from_v3, "learning is kept, and today's relights so far are an estimate"),
 }
 
 

@@ -14,6 +14,7 @@ from radiate.core import (
     Snapshot,
     decide,
 )
+from radiate.core.accounting import Ledger
 from radiate.core.health import ValveCheck
 
 CFG = HouseConfig(
@@ -105,18 +106,17 @@ def test_relay_time_is_not_counted_as_oil_while_the_alert_is_up():
 
 
 def test_the_alert_changes_what_is_counted_and_not_what_is_done(monkeypatch):
-    """The same lockout with the alert kept from coming up: every tick asks the same of the
-    relays and the valves."""
-    _, alerted = run(cold, 120)
-    monkeypatch.setattr("radiate.core.health.NO_HEAT_AFTER_S", float("inf"))
-    _, silent = run(cold, 120)
-    assert any(no_heat(a) for a in alerted) and not any(no_heat(a) for a in silent)
-    for a, b in zip(alerted, silent, strict=True):
-        assert (a.heating_relay, a.store_relay, a.valves) == (
-            b.heating_relay,
-            b.store_relay,
-            b.valves,
-        )
+    """The same lockout, with the ledger told at every tick that there is no alert."""
+    st, told = run(cold, 240)
+    update = Ledger.update
+    monkeypatch.setattr(
+        Ledger, "update", lambda self, *a, **kw: update(self, *a, **{**kw, "no_heat": False})
+    )
+    untold_st, untold = run(cold, 240)
+    assert told == untold  # every field of every tick's actions
+    day, untold_day = st.ledger.summary(None), untold_st.ledger.summary(None)
+    assert day["no_heat_s"] > 3 * 3600 and untold_day["no_heat_s"] == 0
+    assert untold_day["burner_hours"] - day["burner_hours"] > 3
 
 
 def test_no_alert_while_every_valve_is_shut():

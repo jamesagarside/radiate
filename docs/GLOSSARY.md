@@ -383,7 +383,7 @@ A relay channel whose power reading can't be relied on to show the burner firing
 Code: `BurnerMeter.problem`, alert `metering.marginal`, telemetry `burner_metering`.
 
 **Unread time**:
-Time in the day when the boiler relay was configured but couldn't be read, or a proven channel that was on gave no power reading, and no burner time was counted. A lost power reading with the heating relay on counts as relay time instead (litres basis). Different from unseen time, when Radiate itself wasn't running a tick. Both count towards a partial day. Relay time left out while the no-heat alert is up is neither, but it makes the day partial.
+Time in the day when the boiler relay was configured but couldn't be read, or a proven channel that was on gave no power reading, and no burner time was counted. A lost power reading with the heating relay on counts as relay time instead (litres basis). Different from unseen time, when Radiate itself wasn't running a tick. Both count towards a partial day. Relay time left out while the no-heat alert is up (`no_heat_s`) is neither, but it makes the day partial.
 Code: `Snapshot.relay_unread`, `DayTotals.relay_unread_s`, API `accounting.{today,yesterday}.{relay_unread_s,unseen_s}`, alert `metering.unread`.
 
 **Relay read**:

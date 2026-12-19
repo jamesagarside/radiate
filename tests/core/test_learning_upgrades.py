@@ -45,6 +45,10 @@ FROM_V2 = (
     "saved state brought forward from format 2 to 3: learning is kept, and today's burner "
     "starts are counted from now on"
 )
+FROM_V3 = (
+    "saved state brought forward from format 3 to 4: learning is kept, and today's relights "
+    "so far are an estimate"
+)
 
 
 def fixture(name):
@@ -92,6 +96,7 @@ def test_version_1_saves_load_with_their_models(name):
         "saved state brought forward from format 1 to 2: models learned before Radiate "
         "recorded how are trusted less",
         FROM_V2,
+        FROM_V3,
     ]
     for rid, raw in data["rooms"].items():
         est = st.rooms[rid].est
@@ -114,7 +119,7 @@ def test_version_2_saves_load_with_everything_kept():
     data = fixture("engine_v2.json")
     original = copy.deepcopy(data)
     st, problems = load_state(cfg, data, now=10.0, elapsed_s=60.0)
-    assert data == original and problems == [FROM_V2]
+    assert data == original and problems == [FROM_V2, FROM_V3]
     for rid, raw in data["rooms"].items():
         rs = st.rooms[rid]
         assert rs.est.theta == raw["est"]["theta"] and rs.est.p == raw["est"]["p"]
@@ -126,6 +131,27 @@ def test_version_2_saves_load_with_everything_kept():
         assert getattr(day, name) == saved[name]
     assert st.ledger.history == saved["history"]  # closed days without the new figures
     assert day.lit == st.ledger.lit_recent == [] and day.relay_unread_s == 0.0
+    tick(st, cfg, 1, burner=False)
+    assert load_state(cfg, dump_state(st, 60.0), now=0.0)[1] == []
+
+
+def test_version_3_saves_load_with_everything_kept():
+    # Written by main between 1.2.0 and 1.3.0 (e5a7fbd).
+    cfg = house_config()
+    data = fixture("engine_v3.json")
+    original = copy.deepcopy(data)
+    st, problems = load_state(cfg, data, now=10.0, elapsed_s=60.0)
+    assert data == original and problems == [FROM_V3]
+    for rid, raw in data["rooms"].items():
+        rs = st.rooms[rid]
+        assert rs.est.theta == raw["est"]["theta"] and rs.est.p == raw["est"]["p"]
+        assert rs.learned.to_dict() == raw["learned"]
+    led, saved = st.ledger, data["accounting"]
+    for name in ("day", "burner_s", "relay_s", "firing_s", "burner_starts", "relay_unread_s"):
+        assert getattr(led.today, name) == saved[name]
+    assert len(led.today.lit) == len(saved["lit"]) > 0 and led.history == saved["history"]
+    assert led.today.relights == saved["burner_starts"] - len(saved["starts"]) > 0
+    assert led.today.no_heat_s == 0.0
     tick(st, cfg, 1, burner=False)
     assert load_state(cfg, dump_state(st, 60.0), now=0.0)[1] == []
 

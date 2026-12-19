@@ -79,8 +79,7 @@ class DayTotals:
     store_firing_s: float = 0.0  # store burner firing, metered
     both_s: float = 0.0  # in burner_s and store_firing_s at once
     burner_starts: int = 0  # heating burner lighting, metered
-    # Heating burner starts after the first in a call. Not saved: see `Ledger.update`.
-    relights: int = 0
+    relights: int = 0  # heating burner starts after the first in a call
     store_starts: int = 0
     # Times the burner lit (monotonic) for either circuit; one that serves both counts once.
     lit: list[float] = field(default_factory=list)
@@ -92,13 +91,13 @@ class DayTotals:
     # Time Radiate ran but could not read the relay or its power, and counted no burner
     # time for (a lost power reading with the heating relay on is `fallback_s` instead).
     relay_unread_s: float = 0.0
-    # Unmetered relay time went uncounted because the no-heat alert was up. The half hour
-    # or more before the alert was counted, so the day's oil is uncertain. Not saved.
-    no_heat: bool = False
+    # Unmetered relay time not counted because the no-heat alert was up. The half hour or
+    # more before the alert was counted, so any of it makes the day's oil uncertain.
+    no_heat_s: float = 0.0
 
     @property
     def partial(self) -> bool:
-        return self.no_heat or self.unseen_s + self.relay_unread_s > PARTIAL_AFTER_S
+        return self.no_heat_s > 0 or self.unseen_s + self.relay_unread_s > PARTIAL_AFTER_S
 
     @property
     def unread_alert(self) -> bool:
@@ -137,8 +136,8 @@ class Ledger:
     started: bool = False  # `today.day` has been set from a real label
     resumed: bool = False  # restored from a save: the gap to the next tick was all unseen
     lit_recent: list[float] = field(default_factory=list)  # burner lit, the last hour
-    # The heating burner has lit in this relay call. A call whose start was not seen (one
-    # under way when Radiate started) is taken to have lit already.
+    # The heating burner has lit in this relay call. A call under way when Radiate first
+    # started, with nothing saved, is taken to have lit already.
     call_lit: bool = True
 
     def update(
@@ -170,11 +169,6 @@ class Ledger:
         gap = 0.0 if self.last_t is None else max(0.0, now - self.last_t)
         # After a restore nothing is known of the time since the saved tick.
         dt = 0.0 if self.resumed else min(MAX_TICK_S, gap)
-        if self.resumed:
-            # The save has no count of relights. Burner starts less relay starts stands in: a
-            # call the burner never lit in takes one away, so it tends to be too few.
-            t = self.today
-            t.relights = max(0, t.burner_starts - len(t.starts))
         self.resumed = False
         missed = gap - dt  # not counted: Radiate was not running, or the loop stalled
         self.last_t = now
@@ -191,7 +185,7 @@ class Ledger:
                 d.burner_s += dt
         elif self.relay and self.live:
             if self.no_heat:
-                d.no_heat = True
+                d.no_heat_s += dt
             else:
                 d.fallback_s += dt
                 d.burner_s += dt
@@ -223,9 +217,9 @@ class Ledger:
                 t.below_min[rid] = t.below_min.get(rid, 0.0) + dt / 60
         relay = relay_on if relay_observed else None
         if self.relay is not None and relay is not None and relay != self.relay:
+            self.call_lit = False
             if relay:
                 t.starts.append(now)
-                self.call_lit = False
                 self.burn_start = now
             else:
                 if self.burn_start is not None:
@@ -312,6 +306,8 @@ class Ledger:
             # Seconds missed: the relay could not be read, and Radiate was not running.
             "relay_unread_s": round(t.relay_unread_s),
             "unseen_s": round(t.unseen_s),
+            # Unmetered relay seconds left out of the oil because the no-heat alert was up.
+            "no_heat_s": round(t.no_heat_s),
             # What heating `burner_hours`, `litres` and `kwh` are counted from, and the seconds of
             # unmetered relay time in them (under 10 minutes a day still reads `firing`).
             "basis": ("mixed" if mixed else "firing") if metered else "relay",
