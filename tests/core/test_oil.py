@@ -21,15 +21,20 @@ MONTH = date(2026, 12, 1).toordinal() - FIRST
 class House:
     """Keeps the costs through `simulate`, from day 1 on the first of December."""
 
-    def __init__(self, cfg: TankConfig = PRICED, off=None, restart: int | None = None) -> None:
+    def __init__(
+        self, cfg: TankConfig = PRICED, off=None, restart: int | None = None, unmetered=()
+    ) -> None:
         self.cfg, self.costs, self.switches = cfg, Costs(), Switches()
         self.off, self.restart, self.closed = off, restart, {}
+        self.unmetered = unmetered  # the days that close without metering
 
     def each(self, tank, s, now, view, history) -> None:
         for at, on in zip(self.off or (), (False, True), strict=False):
             if T0 + at * DAY_S <= now:
                 self.switches.set("range_cooker", on, T0 + at * DAY_S)
         n = s["day"] - FIRST + 1
+        if n in self.unmetered:
+            s = {**s, "basis": "relay", "burner": {"metered": False}}
         self.costs.close(s, tank, view, self.cfg, self.switches, now - DAY_S, now, NOZZLE)
         if n == self.restart:
             self.costs = Costs.restore(json.loads(json.dumps(self.costs.dump())))
@@ -58,8 +63,7 @@ def run(days: int, house: House | None = None, **kw):
 
 def adds_up(split: dict) -> None:
     parts = [split["boiler"], *split["appliances"].values()]
-    if split["unexplained"]:
-        parts.append(split["unexplained"])
+    parts += [split[k] for k in ("unexplained", "unsplit") if split[k]]
     for key in ("litres", "cost"):
         assert split["tank"][key] == pytest.approx(sum(p[key] for p in parts), abs=0.001)
         b = split["boiler"]
@@ -178,14 +182,15 @@ def test_a_rated_draw_gives_figures_from_the_first_day():
     assert oil[1]["month"]["tank"]["litres"] == pytest.approx(7.6, abs=1.5)
 
 
-def test_without_metering_only_the_tank_total_is_given():
+@pytest.mark.parametrize("lph", [None, NOZZLE])
+def test_without_metering_only_the_tank_total_is_given(lph):
     house = House()
     tank = Tank(days=[TankDay(FIRST + i, 900 - 7.6 * i, None, False) for i in range(12)])
     tank.level, tank.level_at, tank.first_at = 800.0, T0, T0
     now = T0 + 12 * DAY_S
     view = tank.view(now, [], None, str, PRICED)
     bare = {"day": FIRST + 11, "partial": False, "basis": "relay", "burner": {"metered": False}}
-    house.costs.close(bare, tank, view, PRICED, house.switches, now - DAY_S, now, None)
+    house.costs.close(bare, tank, view, PRICED, house.switches, now - DAY_S, now, lph)
     oil = figures(
         house.costs,
         tank,
@@ -196,13 +201,47 @@ def test_without_metering_only_the_tank_total_is_given():
         [],
         now,
         now + DAY_S / 2,
-        None,
+        lph,
         str,
     )
+    assert oil["per_day"]["tank"] == {"litres": 7.6, "cost": 8.21, "kwh": None}
+    assert oil["per_day"]["boiler"]["litres"] is None
     assert oil["today"]["tank"]["litres"] == 3.8
+    assert oil["today"]["unsplit"] == {"litres": 3.8, "cost": 4.1}
+    assert oil["month"]["tank"]["litres"] == 11.4
     assert oil["today"]["boiler"]["litres"] is None
     assert oil["today"]["appliances"]["range_cooker"]["litres"] is None
     assert oil["yesterday"]["tank"]["litres"] == 7.6
+
+
+@pytest.mark.parametrize("seed", range(4))
+@pytest.mark.parametrize("cfg", [PRICED, replace(PRICED, appliances=())])
+def test_a_month_with_days_that_were_not_metered_still_agrees_with_the_tank(cfg, seed):
+    """Their litres count in the total. No one can say whose they were."""
+    use = 7.6 if cfg.appliances else 2.0
+    out, oil = run(30, House(cfg, unmetered=range(12, 18)), seed=seed, use=use)
+    month = oil[30]["month"]
+    assert (month["days"], month["days_missing"]) == (30, 0)
+    assert month["unsplit"]["litres"] == pytest.approx(6 * use, abs=6)
+    assert month["unsplit"]["cost"] == pytest.approx(month["unsplit"]["litres"] * 1.08, abs=0.01)
+    assert month["boiler"]["litres"] == pytest.approx(24 * 2.0, abs=6)
+    assert month["tank"]["litres"] == pytest.approx(1000 - out[30].litres, abs=STEP)
+    adds_up(month)
+    assert oil[14]["yesterday"]["boiler"]["litres"] is None
+    assert oil[14]["yesterday"]["tank"]["litres"] == pytest.approx(use, abs=1.5)
+    assert oil[11]["month"]["unsplit"] is None
+
+
+def test_a_month_that_was_never_metered_has_the_tanks_total():
+    """The first days, before the tank has fallen enough to measure, are missing."""
+    out, oil = run(30, House(unmetered=range(1, 31)))
+    month = oil[30]["month"]
+    assert month["days"] + month["days_missing"] == 30 and month["days_missing"] <= 7
+    assert month["boiler"]["litres"] is None
+    assert month["appliances"]["range_cooker"] == {"litres": None, "cost": None, "kwh": None}
+    assert month["tank"]["litres"] == month["unsplit"]["litres"]
+    assert month["tank"]["litres"] == pytest.approx(7.6 * month["days"], abs=STEP)
+    assert month["tank"]["cost"] == pytest.approx(month["tank"]["litres"] * 1.08, abs=0.01)
 
 
 # --- prices ---------------------------------------------------------------------------------------

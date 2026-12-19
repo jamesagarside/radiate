@@ -220,7 +220,8 @@ class Use:
     usual: float | None = None  # the rate over the last 28, when they do
     carried: bool = False  # from earlier days: the latest ones can't say yet
     since: int | None = None  # fitted from this day, when the rate changed
-    pending: bool = False  # the last day or two may be a one-off step, and are left out
+    # down or up: the last day or two may be a one-off step that way, and are left out.
+    pending: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -639,7 +640,7 @@ class Tank:
         days, by default the last ones that may be such a step, are left out."""
         runs: list[Run] = [[]]
         levels = self._levels(step)
-        starts, mixed, pending = self._one_offs(levels, step)
+        starts, mixed, pending, _ = self._one_offs(levels, step)
         drop = mixed | (pending if drop is None else drop)
         hours = 0.0
         for d in self.days:
@@ -685,13 +686,13 @@ class Tank:
 
     def _one_offs(
         self, levels: dict[int, float], step: float
-    ) -> tuple[set[int], set[int], set[int]]:
+    ) -> tuple[set[int], set[int], set[int], str | None]:
         """Top-ups and losses too small to be a refill or a drop. The level stands apart
         from the usual fall between two days, and the days after it fall as the days
         before did. When they don't, the rate has changed.
 
         Gives the first days after one, the days one happened in, and the last day or two
-        while there are no days after them to tell."""
+        while there are no days after them to tell, with the way that step went."""
         days = sorted(levels)
         jumps = {d.day for d in self.days if d.jump}
         n = len(days)
@@ -743,10 +744,10 @@ class Tank:
                 at.add(k)
                 mixed.add(days[k])
                 starts.add(days[k + 1])
-        return starts, mixed, self._pending(days, at, broken, rates, usual, off)
+        return starts, mixed, *self._pending(days, at, broken, rates, usual, off)
 
     @staticmethod
-    def _pending(days, at, broken, rates, usual, off) -> set[int]:
+    def _pending(days, at, broken, rates, usual, off) -> tuple[set[int], str | None]:
         n = len(days)
         for back in (2, 1):
             i = n - 1 - back
@@ -757,8 +758,8 @@ class Tank:
             before = rates[i - 1]
             # A fall that was off the day before as well is a new rate.
             if x is not None and (before is None or abs(before - near[0]) < abs(x) / 4):
-                return set(days[i + 1 :])
-        return set()
+                return set(days[i + 1 :]), "down" if x > 0 else "up"
+        return set(), None
 
     def use(self, cfg: TankConfig) -> Use:
         """How fast the tank falls (module docstring)."""
@@ -796,7 +797,7 @@ class Tank:
 
     def _use(self, cfg: TankConfig) -> Use:
         step = self.resolution(cfg)
-        pending = self._one_offs(self._levels(step), step)[2]
+        *_, pending, way = self._one_offs(self._levels(step), step)
         use = self._measured(self._runs(step, drop=pending), step)
         standing = self._standing()
         if standing:
@@ -812,7 +813,7 @@ class Tank:
         if all_days.rate is not None:
             low, high = min(low, all_days.low), max(high, all_days.high)
         return replace(
-            use, status="provisional", low=low, high=high, trend=None, usual=None, pending=True
+            use, status="provisional", low=low, high=high, trend=None, usual=None, pending=way
         )
 
     def _measured(self, runs: list[Run], step: float) -> Use:
@@ -1105,7 +1106,8 @@ class Tank:
                 "carried": use.carried,
                 # The last day or two may be a one-off top-up or loss. The rate leaves them
                 # out until the next days tell.
-                "step_pending": use.pending,
+                "step_pending": use.pending is not None,
+                "step_direction": use.pending,
                 # Whether the boiler's metered use accounts for the trend.
                 "boiler_explains": self._boiler_explains(use, lph),
             },
@@ -1777,7 +1779,8 @@ def _lower(name: str) -> str:
 
 def low_text(view: dict[str, Any]) -> str:
     low, high, usual = view["days_left_low"], view["days_left_high"], view["days_left"]
-    if view["measured_use"]["step_pending"] and None not in (low, usual) and usual >= LOW_DAYS:
+    fell = view["measured_use"]["step_direction"] == "down"
+    if fell and None not in (low, usual) and usual >= LOW_DAYS:
         return (
             "The oil level fell faster than usual. If that carries on there are about "
             f"{low} days left. If it was a one-off, about {usual}. Radiate will know in a "

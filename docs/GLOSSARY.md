@@ -784,7 +784,7 @@ Code: `Jump`, `oil_tank.drops`, `oil_tank.last_drop`, alert `oil.sudden_drop`.
 
 **One-off step**:
 A loss or top-up too small to be a sudden drop or a refill, after which the tank falls as it did before. Measured use goes through it.
-Code: `Tank._one_offs`, `oil_tank.measured_use.step_pending`.
+Code: `Tank._one_offs`, `oil_tank.measured_use.step_pending` and `step_direction`.
 
 **Measured use**:
 How many litres a day the tank falls, whatever uses the oil, with a low and a high figure from how much the daily levels scatter. `provisional` at first and after a change of rate, then `measured`. Kept through a refill, a drop or a gap in the readings.

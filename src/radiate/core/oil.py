@@ -18,6 +18,8 @@ days and prices them. Nothing here makes a heating decision.
   and the rest of the fall is `unexplained`.
 - The parts add up to the tank's total, in litres and in money, to the last penny: totals
   are sums of the rounded parts.
+- A day without burner metering has no split. Once the tank is measured, its rate gives
+  that day's total, which is `unsplit`.
 """
 
 from __future__ import annotations
@@ -134,7 +136,7 @@ class OilDay:
     price: float | None
     used: dict[str, float] | None = None  # litres by appliance; None: not known yet
     unexplained: float = 0.0
-    tank: float | None = None  # litres, when nothing can share them out
+    tank: float | None = None  # litres, when the burner wasn't metered to share them out
     currency: str | None = None  # of the price
 
     @property
@@ -203,7 +205,7 @@ class Costs:
             price.per_litre if price is not None else None,
             currency=price.currency if price is not None else None,
         )
-        if heating is None and not lph:
+        if heating is None:
             day.tank = view["measured_use"]["litres_per_day"]
         again = next((d for d in self.days if d.day == label), None)
         if again is not None and (again.boiler or 0.0) > (day.boiler or 0.0):
@@ -453,12 +455,13 @@ def figures(
         used = None if full is None else {i: full * p * on[i] * share for i, p in parts.items()}
         day = OilDay(label, heating, water, {}, per_litre, used, extra * share)
         day.currency = price.currency if price is not None else None
-        if heating is None and not lph and view["measured_use"]["litres_per_day"] is not None:
+        if heating is None and view["measured_use"]["litres_per_day"] is not None:
             day.tank = view["measured_use"]["litres_per_day"] * share
         return day
 
     burned = boiler_litres(today, lph)
-    if burned[0] is None and lph and gone * DAY_S < FALLBACK_OK_S:
+    metering = not costs.days or costs.days[-1].heating is not None  # as the last day closed
+    if burned[0] is None and lph and metering and gone * DAY_S < FALLBACK_OK_S:
         burned = 0.0, 0.0  # the day is too young to have been metered
     open_day = a_day(
         *burned,
@@ -568,6 +571,7 @@ def unknown(cfg: TankConfig, switches: Switches) -> dict[str, Any]:
         "boiler": {**nothing, "heating": NO_LITRES, "hot_water": NO_LITRES},
         "appliances": {a.id: nothing for a in cfg.appliances},
         "unexplained": None,
+        "unsplit": None,
         "tank": nothing,
     }
     figures = ("litres_per_day", "low", "high", "basis", "usual_litres_per_day")
@@ -667,17 +671,19 @@ class Tally:
         boiler["kwh"] = None if kwh is None else round(kwh * KWH_PER_LITRE * EFFICIENCY, 1)
         others = {a.id: self.part(f"a:{a.id}", a.efficiency) for a in self.cfg.appliances}
         lost = self.part("unexplained") if self.litres.get("unexplained") else None
-        parts = [boiler, *others.values(), *([lost] if lost else [])]
-        if "tank" in self.litres:
-            tank = {**self.part("tank"), "kwh": None}
+        # What the tank lost on days without metering: no one can say what took it.
+        rest = self.part("tank") if "tank" in self.litres else None
+        if rest is not None and len(self.litres) == 1:
+            tank = {**rest, "kwh": None}
         else:
-            tank = _total(parts)
+            tank = _total([boiler, *others.values(), *(p for p in (lost, rest) if p)])
             heat = [p["kwh"] for p in (boiler, *others.values())]
-            tank["kwh"] = None if None in heat else round(sum(heat), 1)
+            tank["kwh"] = None if rest is not None or None in heat else round(sum(heat), 1)
         return {
             "boiler": {**boiler, "heating": heating, "hot_water": water},
             "appliances": others,
             "unexplained": lost,
+            "unsplit": rest,
             "tank": tank,
         }
 

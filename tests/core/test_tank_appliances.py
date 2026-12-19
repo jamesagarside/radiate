@@ -256,6 +256,27 @@ def test_low_oil_is_worded_for_a_step_that_may_be_a_one_off():
     assert soft
 
 
+@pytest.mark.parametrize("seed", range(4))
+@pytest.mark.parametrize(("litres", "way"), [(-60, "down"), (60, "up")])
+def test_a_pending_step_says_which_way_it_went(litres, way, seed):
+    run = simulate(30, start=2000, cfg=COOKER, added=(20.4, litres), seed=seed)
+    for c in run.values():
+        assert c.use["step_direction"] == (way if c.use["step_pending"] else None)
+    assert any(c.use["step_pending"] for c in run.values())
+
+
+def test_low_oil_after_a_rise_is_not_worded_as_a_fall():
+    runs = [
+        simulate(26, start=start, cfg=COOKER, added=(20.4, 60), seed=seed)
+        for start in (265, 275, 285)
+        for seed in range(4)
+    ]
+    low = [c for run in runs for c in run.values() if "oil.low" in c.alerts]
+    rises = [c for c in low if c.use["step_direction"] == "up"]
+    assert any(c.view["days_left"] >= 21 for c in rises)  # when a fall gets the softer words
+    assert not any("fell faster" in c.alerts["oil.low"] for c in rises)
+
+
 # --- saved state ---------------------------------------------------------------------------
 
 
