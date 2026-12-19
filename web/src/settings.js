@@ -302,6 +302,23 @@ function control(f, id, describedBy, onChange, ctx) {
   return { node, get: () => parseInput(f, input.value), focus: () => input.focus(), input };
 }
 
+// What to say by the oil price about the one in use (`oil.price` in `state`), or null when
+// that is simply this setting.
+export function priceNote(p) {
+  if (!p || (p.source === "config" && !p.stale && !p.unlikely)) return null;
+  const money = new Intl.NumberFormat("en-GB", { style: "currency", currency: p.currency, maximumFractionDigits: 4 });
+  const price = `${money.format(p.per_litre)} a litre`;
+  const sent = p.at && new Date(p.at).toLocaleDateString("en-GB", { day: "numeric", month: "long" });
+  let text = `In use: ${price}${p.source === "home_assistant" ? ", from Home Assistant" : ""}.`;
+  if (p.stale) {
+    text = `Home Assistant last sent a price on ${sent}` + (p.source === "config"
+      ? ", so Radiate is using this one."
+      : `. Radiate still uses it, ${price}, until you set one here.`);
+  }
+  if (p.unlikely) text += " That is more than oil costs. Check that it isn't in pence or cents.";
+  return { text, warn: Boolean(p.stale || p.unlikely) };
+}
+
 // A list of things, such as the oil appliances: a box for each, with its own inputs, a
 // button to remove it and one to add another. `ctx` has the rooms' names, the appliances
 // as Radiate counts them, and `setAppliance(appliance, on)`.
@@ -404,6 +421,7 @@ export function createSettings({ transport, isAuthError, onAuth, onOpenSetup, on
   const labels = new Map(); // path -> "Lounge: Name"
   const roomNames = new Map(); // room id -> its name
   let appliances = []; // the oil appliances in `state`: id, name and whether each is on
+  let price = null; // the oil price in use
 
   const call = async (method, path, body) => {
     try {
@@ -434,9 +452,9 @@ export function createSettings({ transport, isAuthError, onAuth, onOpenSetup, on
   async function loadAppliances() {
     try {
       const res = await call("GET", "state");
-      if (res.status === 200) appliances = res.body.oil?.appliances ?? [];
+      if (res.status === 200) [appliances, price] = [res.body.oil?.appliances ?? [], res.body.oil?.price];
     } catch {
-      appliances = [];
+      [appliances, price] = [[], null];
     }
   }
 
@@ -655,13 +673,16 @@ export function createSettings({ transport, isAuthError, onAuth, onOpenSetup, on
     node.append(el("p", { class: "field-help", id: helpId, text: helpText(f) }));
     const warnId = `${id}-warn`;
     if (f.warning) node.append(el("p", { class: "st-warn", id: warnId, text: f.warning }));
+    const inUse = f.path === "tank.price_per_litre" ? priceNote(price) : null;
+    if (inUse) node.append(el("p", { class: inUse.warn ? "st-now st-warn" : "st-now", id: `${id}-in-use`, text: inUse.text }));
     const body = el("div", { class: "st-control" });
     if (f.locked) {
       body.append(el("p", { class: "st-fixed", text: `${valueText(f, f.value)}. ${f.locked}` }));
     } else if (!f.editable) {
       body.append(el("p", { class: "st-fixed" }, el("code", { text: valueText(f, f.value) }), document.createTextNode(" Only the house file sets this.")));
     } else {
-      const c = control(f, id, f.warning ? `${helpId} ${warnId} ${errId}` : `${helpId} ${errId}`, changed, ctx);
+      const about = [helpId, f.warning && warnId, inUse && `${id}-in-use`, errId].filter(Boolean).join(" ");
+      const c = control(f, id, about, changed, ctx);
       if (grouped) c.node.setAttribute("aria-labelledby", `${id}-label`);
       controls.set(f.path, c);
       body.append(c.node);
@@ -741,7 +762,7 @@ export function createSettings({ transport, isAuthError, onAuth, onOpenSetup, on
         button.disabled = false;
         return;
       }
-      if ("tank.appliances" in values) await loadAppliances();
+      if (Object.keys(values).some((p) => p.startsWith("tank."))) await loadAppliances();
       done(key, res.body, savedText(res.body.applied ?? [], res.body.restart ?? []));
     } catch {
       const status = form.querySelector(".st-status");
