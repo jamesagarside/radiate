@@ -10,11 +10,11 @@ the relay as observed on the first tick (spec 5.7 hand-back).
 
 Kept: learned room models with their change-detection statistics (counted in learning
 updates, so they need no clock), arrival lags, lockshield histograms, disturbance hold-offs,
-stuck and leaking valve verdicts, the boiler guard, the short-cycle adaptation and the day's oil
-and runtime totals with the last 7 days' summaries. The ledger's last tick is kept
-too, so all the time from it to the first tick after a restore counts as unseen and a
-long outage marks the day partial. The savings meter (the day's degree-hours and comfort, and each room's lift)
-is kept in its own versioned section. Dropped: short-lived signals (reading windows, radiator drive, demand
+stuck and leaking valve verdicts, the boiler guard, the short-cycle adaptation and the
+day's oil and runtime totals with the last 7 days' summaries. The ledger's last tick is
+kept too, so all the time from it to the first tick after a restore counts as unseen and
+a long outage marks the day partial. The savings meter (the day's degree-hours and
+comfort, and each room's lift) is kept in its own versioned section. Dropped: short-lived signals (reading windows, radiator drive, demand
 latches, the no-heat check), which rebuild within a few ticks. Sections added after
 version 1 are optional, so older saves still load.
 
@@ -45,8 +45,9 @@ from .types import BoilerState, HouseConfig
 
 # The saved shape. Bump it when the shape changes, and add a migration from the
 # version before to `MIGRATIONS`, with a fixture of the old format in tests/core/fixtures.
-# 1: before provenance. 2: each room's `learned` provenance.
-VERSION = 2
+# 1: before provenance. 2: each room's `learned` provenance. 3: the day's burner starts for
+# either circuit (`lit`, `lit_recent`) and unread relay time (`relay_unread_s`).
+VERSION = 3
 # Models carried over by a migration that cannot say how they were learned are trusted
 # less: this share of the prior variance goes back (as a re-learn adds, `relearn`).
 CARRY_OVER_DISCOUNT = 0.3
@@ -480,11 +481,23 @@ def _from_v1(data: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _from_v2(data: dict[str, Any]) -> dict[str, Any]:
+    """Version 2 to 3: the day's accounting gains the burner's starts for either circuit
+    and unread relay time. Version 2 recorded neither, so both start at nothing."""
+    out = copy.deepcopy(data)
+    accounting = out.get("accounting")
+    if isinstance(accounting, dict):
+        accounting.update(lit=[], lit_recent=[], relay_unread_s=0.0)
+    out["version"] = 3
+    return out
+
+
 # Saved version to (a function that returns the next version's shape, what it means for
 # the house). Each is tested from a fixture of what that version wrote
 # (tests/core/fixtures/engine_v<N>*.json).
 MIGRATIONS: dict[int, tuple[Callable[[dict[str, Any]], dict[str, Any]], str]] = {
     1: (_from_v1, "models learned before Radiate recorded how are trusted less"),
+    2: (_from_v2, "learning is kept, and today's burner starts are counted from now on"),
 }
 
 

@@ -33,8 +33,8 @@ async def test_a_version_1_save_is_migrated_and_noted(tmp_path):
     put_engine(db, v1())
     rt = runtime(db)
     problems = rt.restore()
-    assert len(problems) == 1 and "format 1 to 2" in problems[0]
-    (note,) = rt.learning_notes
+    assert ["format 1 to 2" in problems[0], "format 2 to 3" in problems[1]] == [True, True]
+    note, _ = rt.learning_notes
     assert note["code"] == "learning.restore" and note["message"].startswith("Saved state")
     assert note["at"] == WALL0
     state = rt.describe()
