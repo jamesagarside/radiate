@@ -524,6 +524,10 @@ Elastic's managed OTLP endpoint writes metrics to a time series data stream (TSD
 
 ## Changes
 
+### 1.2
+
+Added: `radiate.store.burner.on`, `radiate.store.power` and `radiate.oil.level` every minute, and `radiate.daily.burner.starts`, `radiate.daily.burner.starts_peak_hour` and `radiate.daily.relay.unread_time` for each closed day. `radiate.boiler.burner.on` is now also sent from a Shelly's power metering; before, only the simulator had it.
+
 ### 1.0
 
 Amended in place before release: 1.0 was merged but never deployed or turned on anywhere, so these changes went into 1.0 itself rather than a 2.0. From here on, a published snapshot is never overwritten, as the policy above says.

@@ -203,7 +203,9 @@ Changes are checked with the same rules as this file and refused if the house wo
 
 The watchdog script assumes switch 0 is heating and switch 1 is the store. Keep the defaults unless you also edit the script.
 
-**Burner metering.** Where the boiler's own load passes through the Shelly, its power reading shows whether the burner fires. On the reference boiler, the heating channel reads about 185 W while the burner fires, 52 to 60 W while the boiler's own thermostat holds the burner off with the pump running, and 0 W with the relay off; the store channel reads about 125 W while the store burner runs. Pick a threshold between the pump alone and the burner running: watch `heating_power_w` and `store_power_w` in the web UI telemetry through a burn. Radiate trusts a channel only after it has read at or above the threshold since it started, so a relay that switches only the boiler's thermostat input, which never carries the burner's load, is never taken to mean the burner is off.
+**Burner metering.** Where the boiler's own load passes through the Shelly, its power reading shows whether the burner fires. On the reference boiler, the heating channel reads about 185 W while the burner fires, 52 to 60 W while the boiler's own thermostat holds the burner off with the pump running, and 0 W with the relay off; the store channel reads about 125 W while the store burner runs. Pick a threshold between the pump alone and the burner running: watch `heating_power_w` and `store_power_w` in the web UI telemetry through a burn. Radiate trusts a channel only after it has read at or above the threshold, so a relay that switches only the boiler's thermostat input, which never carries the burner's load, is never taken to mean the burner is off. Radiate remembers that proof across restarts, and starts again if you change the Shelly's address, the switch ID, the threshold or the hysteresis.
+
+The alert **burner metering is marginal** means a channel can't be relied on to count the burner. Either its reading while the burner fires is within 15% of the threshold, or it has been on for 24 hours in total without reading as firing. Compare the channel's power through a burn with **Firing above** and move the threshold halfway between the pump alone and the burner. If the channel never carries the boiler's power, set `burner_metering` to `false`.
 
 With metering, Radiate counts litres from firing time rather than relay time, ends store recovery when the store burner stops, and takes heat as available only once the burner has fired. It also learns during a dry run: without metering it does not, because the boiler's own timer, not the relay, decides when the radiators get heat. Without a `shelly` section Radiate cannot read the relay at all and does not learn.
 
@@ -226,7 +228,15 @@ In both modes frost protection and optimum start still fire the boiler. `eco_lim
 
 You can change the demand mode without a restart with the **Eco** and **Comfort** control in the web UI, the Demand mode select in Home Assistant, or the API (`POST /api/v1/settings` with `{"demand_mode": "comfort"}`). That choice is saved in `radiate.db` and overrides `demand_mode` in this file until you send `{"demand_mode": null}`. The web UI and Home Assistant send null when you pick the mode set in this file, so Radiate follows the file again.
 
-`nozzle_lph` is the burner nozzle rating in litres per hour, from the boiler's service sheet. With it, the daily accounting also estimates litres and kWh. Burner time comes from the heating relay, so the litres are an upper bound.
+`nozzle_lph` is the oil the burner uses in litres per hour. With it, the daily accounting also estimates litres and kWh. With burner metering, the litres come from the time the burner fired. Without it, they come from the time the heating relay was on, so they're an upper bound.
+
+A service sheet often gives the nozzle size in US gallons per hour at 7 bar. To convert it:
+
+```
+L/h = US gal/h × 3.785 × sqrt(pump pressure in bar / 7)
+```
+
+For example, a 0.35 US gal/h nozzle at 10 bar burns 1.58 L/h. Radiate warns when the rating doesn't fit `output_kw`: when `nozzle_lph` × 10.35 × 0.85 is less than 0.6 or more than 1.5 times the output. The warning shows in the log, in `radiate check-config` and in **Settings**, and the value is still used.
 
 ### store
 

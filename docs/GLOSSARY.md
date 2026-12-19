@@ -375,8 +375,16 @@ Whether the relay, or the burner, shows when the radiators get heat. Not when th
 Code: `heat_known` in `decide`, gate `heat_unknown`.
 
 **Burner firing**:
-The burner running, as a relay channel's power reading shows it: at or above the burner threshold (100 W by default), stopped below it less the hysteresis (20 W). Trusted on a channel only once it has read at or above the threshold. Unknown (None) without metering.
+The burner running, as a relay channel's power reading shows it: at or above the burner threshold (100 W by default), stopped below it less the hysteresis (20 W). Trusted on a channel only once it has read at or above the threshold (the channel is then proven, across restarts too). Unknown (None) without metering.
 Code: `Snapshot.heating_burner`, `Snapshot.store_burner`, `BurnerMeter` in `radiate.drivers.shelly`, config keys `shelly.burner_metering`, `shelly.burner_threshold_w`, `shelly.burner_hysteresis_w`, API `boiler.burner`, `store.burner`, telemetry `heating_burner`, `store_burner`.
+
+**Marginal metering**:
+A relay channel whose power reading can't be relied on to show the burner firing: its firing level is within 15 % of the burner threshold, or it has had 24 hours of relay-on time without a firing reading.
+Code: `BurnerMeter.problem`, alert `metering.marginal`, telemetry `burner_metering`.
+
+**Unread time**:
+Time in the day when the boiler relay was configured but couldn't be read, or a proven channel gave no power reading. Different from unseen time, when Radiate itself wasn't running a tick. Both count towards a partial day.
+Code: `Snapshot.relay_unread`, `DayTotals.relay_unread_s`, API `accounting.{today,yesterday}.{relay_unread_s,unseen_s}`, alert `metering.unread`.
 
 **Relay read**:
 Whether a snapshot's relay states were read from the relay that tick. Without a reading the driver stands in its last command, which in dry run was never sent.
@@ -640,7 +648,7 @@ _Avoid_: burner start for this.
 
 **Burner start**:
 The burner itself lighting. The boiler's own thermostat can cycle the burner several times within one relay start. With burner metering Radiate counts them per day; the boiler guard never acts on them. The simulator counts them as "physical burner starts".
-Code: `DayTotals.burner_starts`, `DayTotals.store_starts`, API `accounting.{today,yesterday}.burner.{heating_starts,store_starts}`.
+Code: `DayTotals.burner_starts`, `DayTotals.store_starts`, `DayTotals.lit` (either circuit), API `accounting.{today,yesterday}.burner.{heating_starts,store_starts,starts,max_starts_in_hour,starts_per_relay_hour}`, `boiler.burner_starts_last_hour`, suggestion `boiler.burner_cycling`.
 
 **Burner hours**:
 A day's heating burner time: metered firing time where the burner is metered, relay time otherwise (never in a dry run), as the day's litres basis says. Relay hours are reported beside them.
@@ -738,7 +746,7 @@ The UI's words for a closed day that isn't an eligible day. Shown as an empty sl
 Code: API `days[].eligible` false with `days[].why`.
 
 **Litres basis**:
-What litres are worked out from: `firing` (burner firing seen in the Shelly's channel power), `relay` (heating relay time, an upper bound) or `mixed` (part of the day each). A house signature uses days of one basis only.
+What litres are worked out from: `firing` (burner firing seen in the Shelly's channel power), `relay` (heating relay time, an upper bound) or `mixed` (part of the day each, with 10 minutes or more of relay time). A house signature uses days of one basis only.
 Code: `basis` in the daily summary and in `GET /api/v1/savings` (planned), Elastic `boiler.hours_basis`.
 
 **Tank level**:
@@ -959,7 +967,7 @@ One metric for one room, or for the house, over time: `room.temperature@lounge`,
 Code: `series_key`, `split_key`, `tick_values`, `METRICS` in `radiate.core.series`.
 
 **Observed values**:
-What a tick records beside its snapshot and actions, for raw data only: each room's target and whether it calls, the burner, the heating relay's power, and how many people are home and away. Replay ignores them.
+What a tick records beside its snapshot and actions, for raw data only: each room's target and whether it calls, the burner for heating and hot water, each relay channel's power, the oil level, and how many people are home and away. Replay ignores them.
 Code: `observed_values`, the `observed` key of a tick's actions.
 
 **Raw data index**:
