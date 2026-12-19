@@ -260,6 +260,8 @@ When the web UI's Devices view, and the alerts, say a device needs attention.
 
 A temperature sensor that has sent nothing for `house.sensor_max_silence_min` is reported as silent (`device.stale`).
 
+Alerts cover the devices in this file. Zigbee routers Radiate finds in Zigbee2MQTT, such as bulbs and plugs, show in the Devices view but raise no alert.
+
 ### auth
 
 User login for the web UI ([ADR-0006](adr/0006-user-login.md)). Without this section, or with `enabled: false`, nothing changes: the server uses `RADIATE_TOKEN` and Home Assistant ingress alone. With login on, the token and ingress still work exactly as before, so the Home Assistant integration needs no change. To use login without a house file (the demo, say), put the section in its own file and pass it with `radiate serve --auth-config FILE`.

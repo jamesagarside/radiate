@@ -434,17 +434,20 @@ def alerts(devices: list[DeviceHealth], limits: HealthLimits) -> list[Reason]:
     """Alerts for the overview, room name first so the UI can group them.
 
     A TRV that is not reachable already has `driver.trv_offline`, so it is not repeated.
+    Zigbee2MQTT's routers (bulbs, plugs, LED controllers) are not in the house file and
+    Radiate doesn't use them, so they raise none: a valve or sensor that loses its way
+    to the coordinator through one has its own alert.
     """
     out: list[Reason] = []
     for d in devices:
+        if d.kind == "router":
+            continue
         kind = KIND_LABEL.get(d.kind, d.kind)
         for code, words in d.problems(limits):
             if code == "device.offline" and d.kind == "trv":
                 continue
             if d.room_name:
                 text = f"{d.room_name}: {kind} {words}"
-            elif d.kind == "router":
-                text = f"{d.id}: router {words}"
             else:
                 text = f"{kind[0].upper()}{kind[1:]} {words}"
             out.append(Reason(code, text, d.room_id))
