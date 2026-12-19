@@ -76,13 +76,14 @@ export function createOil({ transport, isAuthError, onAuth, pendingValue, change
       <tr class=${classMap({ "oil-total": r.kind === "total" })}>
         <th scope="row"><span class="oil-name">${r.kind === "total" ? nothing : html`<span class="oil-key" data-kind=${r.kind} aria-hidden="true"></span>`}${r.name}</span>
           <span class="oil-basis">${r.basis}</span></th>
-        ${r.cells.map((c) => cell(c, currency))}
+        ${r.cells.map((c, i) => cell(c, currency[i]))}
       </tr>`;
   }
 
   function useCard(t, oil) {
     const table = useRows(t, oil);
-    const currency = oil?.price?.currency;
+    const now = oil?.price?.currency;
+    const currency = [now, now, oil?.month?.currency ?? now]; // a day, today, this month
     const parts = shares(table);
     const apps = oil?.appliances ?? [];
     return html`

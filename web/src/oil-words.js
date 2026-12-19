@@ -212,6 +212,8 @@ export function useRows(t, oil) {
       ? { id: "unexplained", kind: "unexplained", name: "Something else", basis: "What the tank loses beyond the boiler's use", cells: unexplained }
       : { id: "unexplained", kind: "unexplained", name: "Not explained", basis: "Neither the boiler nor anything else named here", cells: unexplained });
   }
+  const unsplit = of((p) => p.unsplit);
+  if (has(unsplit)) rows.push({ id: "unsplit", kind: "unsplit", name: "Not split", basis: "Days without burner metering, measured from the tank's fall", cells: unsplit });
   // With only the boiler on the tank, its row is the whole of it.
   return { rows, total: rows.length > 1 ? total : null, split, unnamed };
 }
@@ -238,11 +240,23 @@ export function tableNotes(t, oil, table) {
   if (oil?.price == null) {
     if (table.split || table.total) out.push(["No oil price is set, so there are litres and no costs.", "#settings/tank", "Set a price"]);
   } else {
-    out.push([`Costs use ${money(oil.price.per_litre, oil.price.currency)} a litre${oil.price.source === "home_assistant" ? ", from Home Assistant" : ""}.`]);
+    out.push(priceLine(oil.price));
+    const from = oil.month?.cost_from;
+    if (from) out.push([`This month's costs count from ${longDate(from)}, when the currency changed.`]);
   }
   const missing = oil?.month?.days_missing;
   if (missing && (table.split || table.total)) out.push([`This month leaves out ${days(missing)} Radiate couldn't count.`]);
   return out;
+}
+
+// The price the costs use, and a warning when it is old or looks wrong.
+function priceLine(p) {
+  const price = `${money(p.per_litre, p.currency)} a litre`;
+  const ha = p.source === "home_assistant";
+  let text = `Costs use ${price}${ha ? ", from Home Assistant" : ""}.`;
+  if (p.stale && p.at) text += ha ? ` It was last sent on ${longDate(p.at)}.` : ` Home Assistant last sent a price on ${longDate(p.at)}.`;
+  if (!p.unlikely) return [text];
+  return [`${text} That is more than oil costs. Check that it isn't in pence or cents.`, "#settings/tank", "Oil tank settings"];
 }
 
 // ---------- alerts ----------
@@ -253,6 +267,7 @@ const ALERTS = {
   "oil.sudden_drop": "Sudden drop.",
   "oil.unexplained": "Unexplained oil use.",
   "oil.use_up": "Oil use is up.",
+  "oil.above_rating": "More than its rating.",
   "oil.accounting_mismatch": "The figures don't agree.",
 };
 

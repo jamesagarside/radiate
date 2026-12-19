@@ -110,7 +110,7 @@ class DemoTank:
             rt.report_oil_tank(_seen(START_L + fell), wall - back * REPORT_S, SOURCE)
         tank.learn_draw(rt.cfg.tank)
         view = rt._tank_view(tank, [])
-        rt.costs.fill(summaries[::-1], tank, view, rt.cfg.tank, today, lph)
+        rt.costs.fill(summaries[::-1], tank, view, rt.cfg.tank, today, wall, lph)
 
     def tick(self) -> None:
         """After each simulated minute: burn the oil, and report the level now and then."""

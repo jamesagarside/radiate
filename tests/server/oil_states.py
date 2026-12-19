@@ -116,12 +116,21 @@ def no_price(rt) -> None:
     _tank_config(rt, price_per_litre=None)
 
 
+def _unmetered(day) -> None:
+    day.heating = day.hot_water = day.used = None
+    day.tank = 14.0
+
+
+def mixed_month(rt) -> None:
+    """The burner wasn't metered yesterday."""
+    _unmetered(rt.costs.days[-1])
+
+
 def no_metering(rt) -> None:
     for d in rt.tank.days:
         d.firing_h, d.whole = None, False
     for d in rt.costs.days:
-        d.heating = d.hot_water = None
-    rt.cfg = replace(rt.cfg, boiler=replace(rt.cfg.boiler, nozzle_lph=None))
+        _unmetered(d)
     real = rt.driver.snapshot
 
     async def unmetered(*args):
@@ -133,6 +142,7 @@ def no_metering(rt) -> None:
     ledger = rt.state.ledger
     ledger.today = type(ledger.today)(ledger.today.day)
     ledger.burner = ledger.store_burner = None
+    ledger.history = []
     _minutes(rt, 60)
 
 
@@ -164,6 +174,7 @@ STATES: dict[str, Callable] = {
         unexplained,
         no_price,
         no_metering,
+        mixed_month,
         appliance_off,
         mismatch,
     )

@@ -199,7 +199,31 @@ def test_without_burner_metering_only_the_whole_tank_is_shown(shown):
     assert "needs burner metering" in found["tableNotes"][0][0]
     assert found["off"] == ""
     assert found["burner"]["burner"]["label"] == "Heating relay on today"
+    assert found["burner"]["oil"]["sub"].endswith("Estimate from relay time, so at most")
     assert "Heating only" in found["burner"]["burner"]["sub"]
+
+
+def test_a_month_with_unmetered_days_still_adds_up(shown):
+    table = shown["mixed_month"]["table"]
+    assert [r["name"] for r in table["rows"]] == ["Boiler", "Range cooker", "Not split"]
+    month = [r["cells"][2]["litres"] for r in table["rows"]]
+    assert month[-1] == pytest.approx(14.0)
+    assert sum(month) == pytest.approx(table["total"]["cells"][2]["litres"], abs=0.02)
+
+
+def test_an_old_or_unlikely_price_says_so(bodies, tmp_path):
+    body = copy.deepcopy(bodies["measured"])
+    body["state"]["oil"]["price"].update(
+        source="home_assistant", at="2026-10-20T09:00:00+00:00", stale=True, unlikely=True
+    )
+    body["state"]["oil"]["month"]["cost_from"] = "2026-11-02"
+    (found,) = run([body], tmp_path)
+    price, currency = found["tableNotes"]
+    assert price[0] == (
+        "Costs use £0.98 a litre, from Home Assistant. It was last sent on 20 October. "
+        "That is more than oil costs. Check that it isn't in pence or cents."
+    )
+    assert currency == ["This month's costs count from 2 November, when the currency changed."]
 
 
 def test_with_the_cooker_off_days_left_count_the_boiler_only(bodies, shown):
