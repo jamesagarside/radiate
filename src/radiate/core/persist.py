@@ -12,8 +12,8 @@ Kept: learned room models with their change-detection statistics (counted in lea
 updates, so they need no clock), arrival lags, lockshield histograms, disturbance hold-offs,
 stuck and leaking valve verdicts, the boiler guard, the short-cycle adaptation and the day's oil
 and runtime totals with the last 7 days' summaries. The ledger's last tick is kept
-too, so the time Radiate was down counts as unseen and a long outage marks the day
-partial. The savings meter (the day's degree-hours and comfort, and each room's lift)
+too, so all the time from it to the first tick after a restore counts as unseen and a
+long outage marks the day partial. The savings meter (the day's degree-hours and comfort, and each room's lift)
 is kept in its own versioned section. Dropped: short-lived signals (reading windows, radiator drive, demand
 latches, the no-heat check), which rebuild within a few ticks. Sections added after
 version 1 are optional, so older saves still load.
@@ -55,7 +55,14 @@ _PARAMS = (("heating gain a", "K/h"), ("loss rate b", "1/h"), ("steady heat d", 
 _DIST_TIMES = ("window_until", "shower_until", "fire_since", "fire_holdoff_until", "spike_until")
 _CHANGE_FLOATS = ("gain_eu", "gain_uu", "gain_ee", "level_e", "level_ee")
 _CHANGE_COUNTS = ("since_reset", "relearns")
-_LEDGER_SECONDS = ("relay_s", "firing_s", "fallback_s", "metered_s", "store_firing_s")
+_LEDGER_SECONDS = (
+    "relay_s",
+    "firing_s",
+    "fallback_s",
+    "metered_s",
+    "store_firing_s",
+    "relay_unread_s",
+)
 
 
 def _age(t: float | None, now: float) -> float | None:
@@ -158,6 +165,8 @@ def _dump_ledger(st: EngineState, now: float) -> dict[str, Any]:
         "burner_starts": t.burner_starts,
         "store_starts": t.store_starts,
         "starts": [_age(s, now) for s in t.starts],
+        "lit": [_age(s, now) for s in t.lit],
+        "lit_recent": [_age(s, now) for s in led.lit_recent],
         "burns_min": list(t.burns_min),
         "spreads_min": list(t.spreads_min),
         "below_min": dict(t.below_min),
@@ -198,6 +207,8 @@ def _load_ledger(st: EngineState, raw: Any, now: float, elapsed: float) -> None:
         if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
             setattr(t, k, v)
     t.starts = _times(raw.get("starts"), now, elapsed)
+    t.lit = _times(raw.get("lit"), now, elapsed)
+    led.lit_recent = _times(raw.get("lit_recent"), now, elapsed)
     t.burns_min = _numbers(raw.get("burns_min"))
     t.spreads_min = _numbers(raw.get("spreads_min"))
     below = raw.get("below_min")
@@ -212,6 +223,7 @@ def _load_ledger(st: EngineState, raw: Any, now: float, elapsed: float) -> None:
     if isinstance(unseen, (int, float)) and math.isfinite(unseen) and unseen >= 0:
         t.unseen_s = float(unseen)
     led.last_t = _at(raw.get("last_t"), now, elapsed)
+    led.resumed = led.last_t is not None
     history = raw.get("history")
     if isinstance(history, list):
         led.history = [h for h in history if isinstance(h, dict)][-HISTORY_DAYS:]
