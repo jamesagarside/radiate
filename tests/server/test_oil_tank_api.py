@@ -13,12 +13,13 @@ from test_outdoor_api import H, Wall, codes, make
 from radiate.config import ConfigError, parse_site
 from radiate.core.tank import Jump, Tank, TankDay
 from radiate.core.tank_last import LastGood
-from radiate.core.types import TankConfig
+from radiate.core.types import Appliance, TankConfig
 from radiate.server.app import create_app
 from radiate.server.bridge import DemoSession, RequestError, handle
 from radiate.server.store import Store
 
 SOURCE = "sensor.oil_tank_litres"
+COOKER = Appliance("range_cooker", "Range cooker")
 
 
 def minimal(**over) -> dict:
@@ -112,14 +113,78 @@ async def test_a_closed_day_is_recorded_with_its_level(tmp_path):
 
 def test_the_tank_section_is_parsed_and_checked():
     assert parse_site(minimal()).house.tank == TankConfig()
-    tank = {"capacity_l": 2500, "reserve_l": 100, "other_consumer": " Range cooker "}
-    assert parse_site(minimal(tank=tank)).house.tank == TankConfig(2500, 100, None, "Range cooker")
+    tank = {"capacity_l": 2500, "reserve_l": 100, "appliances": [{"name": " Range cooker "}]}
+    assert parse_site(minimal(tank=tank)).house.tank == TankConfig(2500, 100, None, (COOKER,))
+    assert COOKER.efficiency == 0.6
     with pytest.raises(ConfigError) as err:
-        parse_site(minimal(tank={"capacity_l": 500, "reserve_l": 500, "other_consumer": "x" * 41}))
-    assert err.value.problems == [
-        "tank.reserve_l: must be less than capacity_l",
-        "tank.other_consumer: must be 40 characters or fewer",
-    ]
+        parse_site(minimal(tank={"capacity_l": 500, "reserve_l": 500}))
+    assert err.value.problems == ["tank.reserve_l: must be less than capacity_l"]
+
+
+def kitchen(*appliances: dict, **tank) -> dict:
+    room = {"id": "kitchen", "trv": "t_k", "sensor": "s_k", "heat_source": "continuous"}
+    data = minimal(tank={"appliances": list(appliances), **tank})
+    return {**data, "rooms": [*data["rooms"], room]}
+
+
+def test_an_appliance_with_everything():
+    cooker = {
+        "id": "range_cooker",
+        "name": "Range cooker",
+        "kind": "range_cooker",
+        "room": "kitchen",
+        "rated_l_per_week": 40,
+        "efficiency": 0.7,
+    }
+    cfg = parse_site(kitchen(cooker, price_per_litre=1.08, currency="EUR")).house.tank
+    assert cfg.appliances == (
+        Appliance("range_cooker", "Range cooker", "range_cooker", "kitchen", 40 / 7, 0.7),
+    )
+    assert (cfg.price_per_litre, cfg.currency) == (1.08, "EUR")
+    assert cfg.rated_lpd == pytest.approx(5.71, abs=0.01)
+    two = [{**cooker, "rated_l_per_week": 35}, {"name": "Oil stove", "rated_l_per_day": 2}]
+    cfg = parse_site(kitchen(*two)).house.tank
+    assert cfg.appliances[1].id == "oil_stove" and cfg.rated_lpd == 7
+    assert cfg.appliance_names == "Range cooker and Oil stove"
+
+
+@pytest.mark.parametrize(
+    ("items", "problem"),
+    [
+        ([{"name": ""}], "tank.appliances[0].name: required, 40 characters or fewer"),
+        ([{"name": "x" * 41}], "tank.appliances[0].name: required, 40 characters or fewer"),
+        (
+            [{"name": "A", "room": "a"}],
+            "tank.appliances[0].room: must be a room with heat_source: continuous",
+        ),
+        ([{"name": "A", "kind": "aga"}], "tank.appliances[0].kind: must be range_cooker"),
+        (
+            [{"name": "A", "rated_l_per_day": 5, "rated_l_per_week": 35}],
+            "tank.appliances[0].rated_l_per_day: give a rated draw a day or a week, not both",
+        ),
+        ([{"name": "A", "efficiency": 60}], "tank.appliances[0].efficiency: must be 0.1 to 1"),
+        (
+            [{"name": "A", "rated_l_per_day": 5}, {"name": "a", "rated_l_per_day": 5}],
+            "tank.appliances[1].id: 'a' is used twice",
+        ),
+        (
+            [{"name": "A", "rated_l_per_day": 5}, {"name": "B"}],
+            "tank.appliances[1].rated_l_per_week: required with two or more appliances: the "
+            "tank only shows their total",
+        ),
+        ([{"name": "A", "colour": "red"}], "tank.appliances[0].colour: unknown key"),
+    ],
+)
+def test_a_wrong_appliance_is_refused(items, problem):
+    with pytest.raises(ConfigError) as err:
+        parse_site(kitchen(*items))
+    assert err.value.problems == [problem]
+
+
+@pytest.mark.parametrize("bad", [{"price_per_litre": 0}, {"currency": "pounds"}])
+def test_a_wrong_price_is_refused(bad):
+    with pytest.raises(ConfigError):
+        parse_site(minimal(tank=bad))
 
 
 async def test_tank_alerts_show_and_naming_the_appliance_clears_them():
@@ -135,7 +200,9 @@ async def test_tank_alerts_show_and_naming_the_appliance_clears_them():
     await rt.step()
     assert {c for c in codes(rt) if c.startswith("oil.")} == {"oil.low", "oil.accounting_mismatch"}
     assert rt.describe()["oil_tank"]["shares"]["other_litres_per_day"] == 5.6
-    rt.cfg = replace(rt.cfg, tank=TankConfig(other_consumer="Range cooker"))
+    rt.cfg = replace(
+        rt.cfg, tank=TankConfig(appliances=(Appliance("range_cooker", "Range cooker"),))
+    )
     await rt.step()
     assert [c for c in codes(rt) if c.startswith("oil.")] == ["oil.low"]
 
@@ -222,7 +289,9 @@ async def tank_with(litres, path=None, wall=None):
     """A runtime whose tank has fallen by 7.6 L a day to `litres`."""
     rt = make(store=Store(path or ":memory:"), wall=wall or Wall())
     rt.restore()
-    rt.cfg = replace(rt.cfg, tank=TankConfig(other_consumer="Range cooker"))
+    rt.cfg = replace(
+        rt.cfg, tank=TankConfig(appliances=(Appliance("range_cooker", "Range cooker"),))
+    )
     rt.tank.days = [TankDay(i, litres + 7.6 * (15 - i), 1.25, True) for i in range(16)]
     for _ in range(3):
         rt.wall.t += 900

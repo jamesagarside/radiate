@@ -19,7 +19,7 @@ from typing import Any
 from .tank import is_low, low_text
 from .types import Reason
 
-DAYS_LEFT = ("days_left", "days_left_low", "days_left_high")
+DAYS_LEFT = ("days_left", "days_left_low", "days_left_high", "days_left_boiler_only")
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +34,7 @@ class LastGood:
         gone = max(0.0, now - self.at)
         view = {**self.view, "stale": True}
         for key in DAYS_LEFT:
+            view.setdefault(key, None)  # saved before there was one
             if view[key] is not None:
                 view[key] = max(0, round(view[key] - gone / 86400))
         if view["age_s"] is not None:

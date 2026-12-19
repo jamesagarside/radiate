@@ -11,7 +11,7 @@ from dataclasses import dataclass
 import pytest
 
 from radiate.core.tank import EPOCH_DAY, Tank, TankDay
-from radiate.core.types import TankConfig
+from radiate.core.types import Appliance, TankConfig
 
 DAY = 86400.0
 H = 3600.0
@@ -19,7 +19,8 @@ FIRST = 739_900  # the first day's label
 T0 = (FIRST - EPOCH_DAY) * DAY
 STEP = 22.2  # litres in a centimetre
 NOZZLE = 1.64
-COOKER = TankConfig(other_consumer="Range cooker")
+RANGE = Appliance("range_cooker", "Range cooker")
+COOKER = TankConfig(appliances=(RANGE,))
 
 
 @dataclass
@@ -58,6 +59,9 @@ def simulate(
     noise: float = 0.25,  # of the sender, in steps
     frozen: tuple[float, float] | None = None,  # (from day, to day): it repeats one level
     upgraded: float | None = None,  # the day 1.2's saved state was restored
+    off: tuple[float, float] | None = None,  # (from day, to day): the other use stops
+    told: tuple[float, float] | None = None,  # when Radiate is told so; None: at once
+    leak: Callable[[int], float] = lambda d: 0.0,  # litres a day besides
 ) -> dict[int, Closed]:
     """Days from 1, as they close. The sender reads every half hour to a whole centimetre,
     and Home Assistant repeats it every 15 minutes, for 21 days at the most."""
@@ -67,12 +71,14 @@ def simulate(
     phase = rng.random() * STEP
     changes = [added] if isinstance(added, tuple) and added else list(added)
     midnights: list[float] = []  # what 1.2 saved as each day's level
+    told = told or off
     for d in range(days):
         hours = max(0.0, rng.gauss(boiler / NOZZLE, boiler_varies_h)) if boiler else 0.0
         other = (use(d) if callable(use) else use) - boiler + rng.gauss(0, varies)
         for q in range(96):
             x, t = d + q / 96, T0 + (d + q / 96) * DAY
-            litres = max(0.0, litres - max(0.0, hours * NOZZLE + other) / 96)
+            taken = 0.0 if off and off[0] <= x < off[1] else other
+            litres = max(0.0, litres - max(0.0, hours * NOZZLE + taken + leak(d)) / 96)
             litres += sum(v for at, v in changes if x <= at < x + 1 / 96)
             if x < first or (outage and outage[0] <= x < outage[1]):
                 shown = None
@@ -86,6 +92,7 @@ def simulate(
                 shown = round((litres + phase) / STEP + rng.gauss(0, noise)) * STEP - phase
                 if wrong and wrong[0] <= x < wrong[1]:
                     shown = wrong[2]
+            tank.follow(0.0 if told and told[0] <= x < told[1] else 1.0, nozzle, t)
             tank.report(max(0.0, shown), t, t, "sensor.oil", cfg)
         now = T0 + (d + 1) * DAY
         midnights.append(shown if shown is not None else litres)
@@ -245,7 +252,7 @@ def test_a_level_stuck_from_the_start_is_noticed_once_the_boiler_should_have_mov
 @pytest.mark.parametrize("cfg", [TankConfig(), COOKER])
 def test_a_leak_is_in_the_range_within_days_and_raises_an_alert(cfg):
     run = simulate(60, use=lambda d: 7.6 + 30 * (d >= 20), start=2500, cfg=cfg)
-    up = [d for d, c in run.items() if "oil.other_use_up" in c.alerts]
+    up = [d for d, c in run.items() if "oil.unexplained" in c.alerts]
     assert 21 <= up[0] <= 25
     assert up == list(range(up[0], 61))  # it goes on, and so does the alert
     assert run[24].use["status"] == "provisional" and run[24].use["trend"] == "up"
@@ -253,7 +260,7 @@ def test_a_leak_is_in_the_range_within_days_and_raises_an_alert(cfg):
         c = run[d]
         assert c.use["low"] <= 37.6 <= c.use["high"] + 1, d
         assert c.view["days_left_low"] <= left(c, 37.6) + 2, d
-    assert "check for a leak" in run[30].alerts["oil.other_use_up"]
+    assert "for a leak" in run[30].alerts["oil.unexplained"]
 
 
 def test_a_doubled_use_is_in_the_range():
@@ -266,9 +273,9 @@ def test_a_doubled_use_is_in_the_range():
 @pytest.mark.parametrize("seed", range(3))
 def test_a_slow_leak_shows_through_a_named_appliance(seed):
     run = simulate(60, use=lambda d: 7.6 + 3 * (d >= 30), start=2500, cfg=COOKER, seed=seed)
-    up = [d for d, c in run.items() if "oil.other_use_up" in c.alerts]
+    up = [d for d, c in run.items() if "oil.unexplained" in c.alerts]
     assert up and 31 <= up[0] <= 42 and up[-1] == 60
-    assert run[up[0]].alerts["oil.other_use_up"].startswith("Range cooker now takes about")
+    assert run[up[0]].alerts["oil.unexplained"].startswith("The oil tank is losing about")
 
 
 @pytest.mark.parametrize("seed", range(3))
@@ -447,7 +454,7 @@ def test_use_that_falls_is_still_learned_from_a_sender_without_flicker():
 def test_a_one_off_step_is_not_a_change_of_rate(litres, at, seed):
     run = simulate(40, added=(at, litres), cfg=COOKER, seed=seed)
     for c in run.values():
-        assert "oil.other_use_up" not in c.alerts
+        assert "oil.unexplained" not in c.alerts
         # It may be a leak until the next days tell.
         assert "oil.low" not in c.alerts or c.use["step_pending"]
     for d in range(22, 41):  # the level itself is a day's mean
@@ -496,12 +503,12 @@ def test_a_rise_in_other_use_has_to_last_two_days():
     def codes(day: int, up: bool = True) -> list[str]:
         tank.days = [TankDay(day, 900.0, 1.0, True)]
         view["shares"]["other_up"] = up
-        return [a.code for a in tank.alerts(view, T0) if a.code.endswith("use_up")]
+        return [a.code for a in tank.alerts(view, T0) if a.code == "oil.unexplained"]
 
     assert codes(FIRST) == [] and codes(FIRST) == []  # the same day, however many ticks
     assert codes(FIRST + 1, up=False) == []
     assert codes(FIRST + 2) == []
-    assert codes(FIRST + 3) == ["oil.other_use_up"]
+    assert codes(FIRST + 3) == ["oil.unexplained"]
 
 
 @pytest.mark.parametrize(("noise", "seed"), [(0.02, 5), (0.05, 1), (0.05, 37)])

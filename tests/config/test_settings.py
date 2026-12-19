@@ -16,6 +16,7 @@ from radiate.config import site as site_module
 from radiate.config.export import OTLP_SETTINGS
 from radiate.config.saved import read_settings, settings_path, write_settings
 from radiate.config.settings import (
+    KINDS,
     SECTIONS,
     Section,
     Setting,
@@ -54,6 +55,7 @@ def every_section() -> dict:
     for key in ("trv", "learning", "monitoring", "suggestions", "store", "boiler"):
         data.setdefault(key, {})
     # Login's subsections are only checked when present.
+    data["tank"] = {"appliances": [{"name": "Range cooker"}]}
     data.setdefault(
         "auth",
         {
@@ -96,6 +98,9 @@ def covered(path: str) -> bool:
         return setting_for(f"rooms.x.{path[8:]}") is not None or path == "rooms.*.id"
     if setting_for(path) is not None:
         return True
+    items = re.match(r"^(.+)\[\d+\]\.(\w+)$", path)  # a key of an object in a list
+    if items and (found := setting_for(items[1])) is not None:
+        return items[2] in {f.path for f in found[1].fields}
     # A top-level key: some setting sits under it, or a section covers it.
     return any(
         s.path.startswith(f"{path}.") for sec in SECTIONS if not sec.per_room for s in sec.settings
@@ -147,16 +152,8 @@ def test_registry_is_well_formed():
             full = f"rooms.*.{s.path}" if sec.per_room else s.path
             assert full not in paths, f"{full} is described twice"
             paths.add(full)
-            assert s.kind in (
-                "number",
-                "integer",
-                "bool",
-                "text",
-                "choice",
-                "list",
-                "use",
-                "secret",
-            )
+            assert s.kind in KINDS
+            assert all(f.label and f.kind in KINDS for f in s.fields)
             assert s.help.endswith("."), full
             assert s.secret == (s.kind == "secret"), full
             if s.kind in ("number", "integer"):

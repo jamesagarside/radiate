@@ -26,6 +26,9 @@ from radiate.core.accounting import EFFICIENCY, KWH_PER_LITRE
 from radiate.core.estimator import MEMORY_DAYS_MAX, MEMORY_DAYS_MIN
 from radiate.core.outdoor import DEFAULT_STALE_AFTER_S, OutdoorSource
 from radiate.core.types import (
+    APPLIANCE_EFFICIENCY,
+    APPLIANCE_KINDS,
+    Appliance,
     BoilerConfig,
     DemandMode,
     HeatSource,
@@ -73,6 +76,26 @@ from .schedule import (
 
 DEFAULT_TRV_BIAS_K = -1.5
 _ID = re.compile(r"^[a-z0-9_]{1,40}$")
+CURRENCY = re.compile(r"^[A-Z]{3}$")
+PRICE_MIN, PRICE_MAX = 0.001, 1000.0  # an oil price per litre, in any currency
+APPLIANCES_MAX = 5
+APPLIANCE_KEYS = {
+    "id",
+    "name",
+    "kind",
+    "room",
+    "rated_l_per_day",
+    "rated_l_per_week",
+    "efficiency",
+}
+TANK_KEYS = {
+    "capacity_l",
+    "reserve_l",
+    "resolution_l",
+    "appliances",
+    "price_per_litre",
+    "currency",
+}
 # A Home Assistant `person` entity ID: `person.` and an object ID of lower case letters,
 # digits and `_` that doesn't start or end with `_`, as Home Assistant requires.
 HA_PERSON = re.compile(r"^person\.(?!_)[a-z0-9_]{1,100}(?<!_)$")
@@ -482,9 +505,68 @@ def _boiler(ctx: _Ctx, raw: dict) -> BoilerConfig:
     )
 
 
-def _tank(ctx: _Ctx, raw: dict) -> TankConfig:
+def slug(name: str) -> str:
+    """An id from a name: "Range cooker" is `range_cooker`."""
+    return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")[:40]
+
+
+def _appliances(ctx: _Ctx, raw: Any, rooms: list[RoomConfig]) -> tuple[Appliance, ...]:
+    """Oil appliances other than the boiler on the tank."""
+    p = "tank.appliances"
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        ctx.err(p, "expected a list")
+        return ()
+    if len(raw) > APPLIANCES_MAX:
+        ctx.err(p, f"at most {APPLIANCES_MAX} appliances")
+        return ()
+    found: list[Appliance] = []
+    warm = {r.id for r in rooms if r.heat_source is HeatSource.CONTINUOUS}
+    for i, item in enumerate(raw):
+        q = f"{p}[{i}]."
+        if not isinstance(item, dict):
+            ctx.err(f"{p}[{i}]", "expected a mapping")
+            continue
+        ctx.unknown(item, APPLIANCE_KEYS, q)
+        name = (ctx.get(item, "name", str, "", q) or "").strip()
+        if not 0 < len(name) <= 40:
+            ctx.err(f"{q}name", "required, 40 characters or fewer")
+            continue
+        aid = ctx.get(item, "id", str, "", q) or slug(name)
+        if not _ID.match(aid):
+            ctx.err(f"{q}id", "lower-case letters, digits and underscores only")
+        if aid in {a.id for a in found}:
+            ctx.err(f"{q}id", f"{aid!r} is used twice")
+        kind = ctx.get(item, "kind", str, APPLIANCE_KINDS[0], q)
+        if kind not in APPLIANCE_KINDS:
+            ctx.err(f"{q}kind", "must be " + ", ".join(APPLIANCE_KINDS))
+        room = ctx.get(item, "room", str, None, q) or None
+        if room is not None and room not in warm:
+            ctx.err(f"{q}room", "must be a room with heat_source: continuous")
+        day, week = item.get("rated_l_per_day"), item.get("rated_l_per_week")
+        if day is not None and week is not None:
+            ctx.err(f"{q}rated_l_per_day", "give a rated draw a day or a week, not both")
+        rated = None
+        if day is not None:
+            rated = ctx.number(item, "rated_l_per_day", 0.1, 0.1, 100, q)
+        elif week is not None:
+            rated = ctx.number(item, "rated_l_per_week", 0.7, 0.7, 700, q) / 7
+        share = ctx.number(item, "efficiency", APPLIANCE_EFFICIENCY, 0.1, 1.0, q)
+        found.append(Appliance(aid, name, kind, room, rated, share))
+    if len(found) > 1:
+        for i, a in enumerate(found):
+            if a.rated_lpd is None:
+                ctx.err(
+                    f"{p}[{i}].rated_l_per_week",
+                    "required with two or more appliances: the tank only shows their total",
+                )
+    return tuple(found)
+
+
+def _tank(ctx: _Ctx, raw: dict, rooms: list[RoomConfig]) -> TankConfig:
     p = "tank."
-    ctx.unknown(raw, {"capacity_l", "reserve_l", "resolution_l", "other_consumer"}, p)
+    ctx.unknown(raw, TANK_KEYS, p)
 
     def optional(key: str, lo: float, hi: float) -> float | None:
         return ctx.number(raw, key, lo, lo, hi, p) if raw.get(key) is not None else None
@@ -493,14 +575,16 @@ def _tank(ctx: _Ctx, raw: dict) -> TankConfig:
     reserve = ctx.number(raw, "reserve_l", 0.0, 0, 10_000, p)
     if capacity is not None and reserve >= capacity:
         ctx.err(f"{p}reserve_l", "must be less than capacity_l")
-    other = (ctx.get(raw, "other_consumer", str, None, p) or "").strip()
-    if len(other) > 40:
-        ctx.err(f"{p}other_consumer", "must be 40 characters or fewer")
+    currency = ctx.get(raw, "currency", str, TankConfig().currency, p)
+    if not CURRENCY.match(currency):
+        ctx.err(f"{p}currency", "must be a three-letter code such as GBP")
     return TankConfig(
         capacity_l=capacity,
         reserve_l=reserve,
         resolution_l=optional("resolution_l", 0.1, 500),
-        other_consumer=other or None,
+        appliances=_appliances(ctx, raw.get("appliances"), rooms),
+        price_per_litre=optional("price_per_litre", PRICE_MIN, PRICE_MAX),
+        currency=currency,
     )
 
 
@@ -1341,7 +1425,7 @@ def parse_site(data: Any, env: dict[str, str] | None = None) -> SiteConfig:
         rooms=tuple(rooms),
         boiler=_boiler(ctx, ctx.section(data, "boiler")),
         store=_store(ctx, ctx.section(data, "store")),
-        tank=_tank(ctx, ctx.section(data, "tank")),
+        tank=_tank(ctx, ctx.section(data, "tank"), rooms),
         learning=_learning(ctx, ctx.section(data, "learning")),
         suggestions=_suggestions(ctx, ctx.section(data, "suggestions")),
         balancing=balancing,

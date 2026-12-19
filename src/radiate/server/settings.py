@@ -44,6 +44,7 @@ from radiate.config.site import (
     nozzle_warning,
     parse_household,
     parse_with_settings,
+    slug,
 )
 from radiate.export import telemetry
 
@@ -387,6 +388,10 @@ class SettingsEditor:
             not isinstance(value, list) or not all(isinstance(v, str) for v in value)
         ):
             return "must be a list of text"
+        if s.kind == "items" and (
+            not isinstance(value, list) or not all(isinstance(v, dict) for v in value)
+        ):
+            return "must be a list of objects"
         if s.kind == "use" and not isinstance(value, (str, dict)):
             return "must be in_use, occasional or unused, or weekdays and weekend"
         return None
@@ -406,7 +411,10 @@ class SettingsEditor:
         return out
 
     def _field(self, sec: Section, s: Any, path: str, values: dict[str, Any]) -> dict:
-        out = field_view(sec, s, path, self.file_raw, self.saved, self.running, values[path])
+        merged = self._merged(self.saved) if s.fields else None
+        out = field_view(
+            sec, s, path, self.file_raw, self.saved, self.running, values[path], merged
+        )
         if path in self.locked:
             out["locked"] = self.locked[path]
         if path == "boiler.nozzle_lph":
@@ -436,7 +444,15 @@ def _section_id(path: str) -> str | None:
 
 
 def _normalise(path: str, value: Any) -> Any:
-    """Empty text means not set, as in the house file."""
+    """Empty text means not set, as in the house file. An object in a list gets an id from
+    its name, so that a later change of name keeps it."""
+    if path == "tank.appliances" and isinstance(value, list):
+        items = [{k: _normalise("", v) for k, v in item.items()} for item in value]
+        items = [{k: v for k, v in item.items() if v is not None} for item in items]
+        for item in items:
+            if "id" not in item and isinstance(item.get("name"), str):
+                item["id"] = slug(item["name"])
+        return items or None
     if isinstance(value, str) and not value.strip():
         return None
     if isinstance(value, str):
