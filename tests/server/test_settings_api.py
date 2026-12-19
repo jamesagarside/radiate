@@ -256,6 +256,14 @@ def test_clearing_an_optional_setting(tmp_path):
     assert read_settings(tmp_path / "data") == {"boiler": {"nozzle_lph": None}}
 
 
+def test_tank_settings_apply_straight_away(tmp_path):
+    rt = runtime(tmp_path)
+    v = put(rt, {"tank.capacity_l": 2500, "tank.other_consumer": "Range cooker"})
+    assert rt.cfg.tank.capacity_l == 2500 and rt.cfg.tank.other_consumer == "Range cooker"
+    assert v["restart"] == []
+    assert rt.oil_tank_view()["shares"]["other_name"] == "Range cooker"
+
+
 # --- reverting -----------------------------------------------------------------------
 
 

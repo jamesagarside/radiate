@@ -8,8 +8,14 @@
 - Burner starts: how often the burner itself lit, per day, in the busiest hour and in the last hour, and how many of those were relights inside one call for heat. A new suggestion says when the boiler's own thermostat keeps stopping and relighting the burner. How Radiate runs the boiler hasn't changed.
 - An alert when burner metering is marginal: the channel reads too close to the **Firing above** threshold, or has been on for 24 hours and has never read as firing. Metering that stops seeing the burner for 24 hours of relay time is no longer trusted, and the day falls back to relay time.
 - A warning when the nozzle rating doesn't fit the boiler's output, most often a nozzle size in US gal/h entered as litres per hour. The setting's help now has the conversion.
-- Raw data and OpenTelemetry series for the hot-water burner, hot-water power and oil level. The heating burner series is now filled from the Shelly too. The telemetry schema is now 1.2, which only adds to 1.1.
+- Raw data and OpenTelemetry series for the hot-water burner, hot-water power and oil level. The heating burner series is now filled from the Shelly too.
 - `GET /api/v1/health` returns `last_tick_age_s`, and status 503 when no tick has finished for 5 minutes, so a container's liveness probe can restart a stalled server.
+- Oil used per day, measured from the fall in tank level, with a low and a high figure. Days of oil left now come from it and have a low and a high figure too. Until the tank has fallen far enough to measure, they still come from the boiler's metered use. If you've named another appliance on the tank, you only get the high figure until then.
+- The boiler's share of the oil, and what something else used. If another appliance such as a range cooker shares the tank, name it in **Settings** > **Oil tank**.
+- Oil alerts: oil running low (under 21 days), a sudden drop in the tank, no tank reading for a day or one that has stopped changing, and a tank that falls faster than the boiler burns, which is another appliance or a leak. Another alerts you when oil use rises above its usual level, so a leak is reported even when you've named the other appliance.
+- An alert when Radiate can't work out the oil figures. The last known level, the days left and any oil alerts stay in place until it can.
+- Tank settings: capacity, a reserve to leave out of days left, the sensor's step, and the other appliance's name.
+- Daily totals for heating plus hot water: burner hours, litres and kWh. The telemetry schema is now 1.2, and its oil consumed metrics use the totals.
 
 ### Fixed
 
@@ -22,6 +28,10 @@
 ### Changed
 
 - Saved state is now format 3. Radiate brings 1.2.0's state forward with everything it has learned. If you go back to 1.2.0, it can't read the new format, so it learns again from the recorded history.
+- The tank level counts how long each reading stood, so it follows the tank sooner. A repeat of the same level counts as a reading, and the last level is kept, marked stale, when readings stop, while days left count down. You need the next radiate-ha release for repeats to arrive.
+- A refill has to hold for 3 hours before Radiate records it, and one that goes back within 3 days without any reading changing is removed as a sensor fault.
+- The daily levels 1.2 saved are too coarse to measure from, so for the first days after this update days left come from a rough rate with a wide range. New days replace it, usually within a week. The firing hours and refills 1.2 saved are kept.
+- The learned burn rate allows for another appliance on the tank, and a day that wasn't metered throughout no longer starts it again. It also has to be precise enough to trust, so it can take longer than 21 days.
 
 ## 1.2.0
 

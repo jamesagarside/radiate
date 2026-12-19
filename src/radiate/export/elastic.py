@@ -145,6 +145,10 @@ def daily_doc(summary: dict, house_id: str, ts: datetime, estimate: dict | None 
             doc["boiler"][key] = summary[key]
     if isinstance(summary.get("burner"), dict):
         doc["boiler"]["burner"] = dict(summary["burner"])
+    # Heating plus the hot-water store: the oil the boiler used. Added in 1.3.
+    for key in ("burner_hours_total", "litres_total", "kwh_total"):
+        if key in summary:
+            doc["boiler"][key] = summary[key]
     doc["balance"] = dict(summary["balance"])
     doc["rooms"] = {
         "comfort_minutes_below": round(sum(summary["comfort_minutes_below"].values()), 1)
@@ -315,6 +319,9 @@ def index_templates() -> dict[str, dict]:
                                 "boiler.hours_basis": {"type": "keyword"},
                                 "boiler.litres": {"type": "float"},
                                 "boiler.kwh": {"type": "float"},
+                                "boiler.burner_hours_total": {"type": "float"},
+                                "boiler.litres_total": {"type": "float"},
+                                "boiler.kwh_total": {"type": "float"},
                                 "boiler.relay_hours": {"type": "float"},
                                 "boiler.litres_relay": {"type": "float"},
                                 "boiler.burner.metered": {"type": "boolean"},

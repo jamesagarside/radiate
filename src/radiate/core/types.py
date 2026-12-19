@@ -135,12 +135,23 @@ class StoreConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class TankConfig:
+    """The oil tank (radiate.core.tank, spec 5.6.1). Nothing in `decide` reads it."""
+
+    capacity_l: float | None = None  # scales what counts as a refill or a sudden drop
+    reserve_l: float = 0.0  # left out of days left
+    resolution_l: float | None = None  # the sensor's step; None: learned from its readings
+    other_consumer: str | None = None  # another appliance on the tank, as the UI names it
+
+
+@dataclass(frozen=True, slots=True)
 class HouseConfig:
     rooms: tuple[RoomConfig, ...]
     boiler: BoilerConfig = field(default_factory=BoilerConfig)
     store: StoreConfig = field(default_factory=StoreConfig)
     learning: LearningConfig = field(default_factory=LearningConfig)
     suggestions: SuggestionConfig = field(default_factory=SuggestionConfig)
+    tank: TankConfig = field(default_factory=TankConfig)
     balancing: bool = True  # False: every heating valve fully open (for comparison)
     supply_kappa: float = 0.15  # supply factor sensitivity to total opening
     bypass_equivalent: float = 0.4  # always-open path, in fully-open-radiator equivalents

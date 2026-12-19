@@ -693,7 +693,9 @@ METRICS: tuple[MetricDef, ...] = (
     _counter(
         "radiate.boiler.oil.consumed",
         "L",
-        "Oil burned today, from burner time and the nozzle rating. Sent only with a nozzle rating.",
+        "Oil the boiler burned today for heating and the hot-water store, from burner time "
+        "and the nozzle rating. Sent only with a nozzle rating. Before schema 1.2, heating "
+        "only.",
         "litres",
     ),
     _counter(
@@ -748,14 +750,23 @@ METRICS: tuple[MetricDef, ...] = (
     _daily(
         "radiate.daily.oil.consumed",
         "L",
-        "Oil burned in the day. Sent only with a nozzle rating.",
+        "Oil the boiler burned in the day for heating and the hot-water store. Sent only "
+        "with a nozzle rating. Before schema 1.2, heating only.",
+        "summary.litres_total",
+    ),
+    _daily(
+        "radiate.daily.oil.heating",
+        "L",
+        "Oil burned in the day for heating alone, to compare with `radiate.daily.oil.baseline`. "
+        "Sent only with a nozzle rating.",
         "summary.litres",
     ),
     _daily(
         "radiate.daily.energy",
         "kW.h",
-        "Heat delivered in the day, from the oil burned at 85 % efficiency.",
-        "summary.kwh",
+        "Heat delivered in the day to the radiators and the hot-water store, from the oil "
+        "burned at 85 % efficiency. Before schema 1.2, heating only.",
+        "summary.kwh_total",
     ),
     _daily(
         "radiate.daily.balance.score",

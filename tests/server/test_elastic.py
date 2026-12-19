@@ -199,16 +199,21 @@ def test_daily_document_carries_relay_time_and_the_metered_burner():
             "store_starts": 2,
             "store_litres": 0.8,
         },
+        "burner_hours_total": 6.9,
+        "litres_total": 13.8,
+        "kwh_total": 121.4,
     }
     exp.record_daily(metered, ts=TS)
     (doc,) = list(exp.buffer)
     b = doc["boiler"]
     assert b["hours_basis"] == "firing" and b["relay_hours"] == 9.0
     assert b["litres_relay"] == 18.0
+    assert b["litres"] == 13.0 and b["litres_total"] == 13.8  # heating, then with the store
+    assert b["burner_hours_total"] == 6.9 and b["kwh_total"] == 121.4
     assert b["burner"]["heating_starts"] == 21 and b["burner"]["store_litres"] == 0.8
     mapping = index_templates()["radiate-daily"]["template"]["mappings"]["properties"]
     boiler = mapping["boiler"]["properties"]
-    assert boiler["relay_hours"] == {"type": "float"}
+    assert boiler["relay_hours"] == boiler["litres_total"] == {"type": "float"}
     assert boiler["burner"]["properties"]["heating_starts"] == {"type": "short"}
 
 

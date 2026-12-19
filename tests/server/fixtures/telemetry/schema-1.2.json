@@ -1434,6 +1434,19 @@
       "temporality": "",
       "unit": "L"
     },
+    "radiate.daily.oil.heating": {
+      "attributes": {
+        "radiate.day.partial": {
+          "required": true,
+          "type": "bool"
+        }
+      },
+      "cadence": "daily",
+      "instrument": "gauge",
+      "monotonic": false,
+      "temporality": "",
+      "unit": "L"
+    },
     "radiate.daily.relay.time": {
       "attributes": {
         "radiate.day.partial": {

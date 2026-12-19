@@ -272,6 +272,56 @@ def test_store_burner_time_is_kept_apart():
     assert s["burner"]["store_hours"] == pytest.approx(9 / 60, abs=0.01)
     assert s["burner"]["store_starts"] == 1
     assert s["burner"]["store_litres"] == pytest.approx(9 / 60 * 1.64, abs=0.01)
+    assert s["litres"] == 0.0 and s["kwh"] == 0.0
+
+
+def test_totals_add_the_store_to_the_heating():
+    ledger = Ledger()
+    for m in range(121):
+        ledger.update(
+            m * MIN,
+            0,
+            relay_on=m < 60,
+            firing=m < 60,
+            calling=set(),
+            below={},
+            heating_burner=m < 60,
+            store_burner=60 <= m < 90,
+        )
+    s = ledger.summary(nozzle_lph=2.0)
+    assert (s["burner_hours"], s["litres"]) == (1.0, 2.0)
+    assert (s["burner_hours_total"], s["litres_total"]) == (1.5, 3.0)
+    assert s["kwh_total"] == pytest.approx(1.5 * s["kwh"], abs=0.1)
+    without = ledger.summary(nozzle_lph=None)
+    assert without["burner_hours_total"] == 1.5
+    assert without["litres_total"] is None and without["kwh_total"] is None
+
+
+def test_heating_and_store_firing_together_is_one_burner():
+    ledger = Ledger()
+    for m in range(121):
+        ledger.update(
+            m * MIN,
+            0,
+            relay_on=m < 60,
+            firing=m < 60,
+            calling=set(),
+            below={},
+            heating_burner=m < 60,
+            store_burner=40 <= m < 90,
+        )
+    s = ledger.summary(nozzle_lph=2.0)
+    assert s["burner_hours"] == 1.0 and s["burner"]["store_hours"] == pytest.approx(
+        50 / 60, abs=0.01
+    )
+    assert s["burner_hours_total"] == 1.5 and s["litres_total"] == 3.0
+
+
+def test_totals_without_metering_are_the_heating_alone():
+    ledger = Ledger()
+    feed(ledger, 121, relay=lambda m: m < 120)
+    s = ledger.summary(nozzle_lph=2.0)
+    assert s["litres_total"] == s["litres"] and s["burner_hours_total"] == s["burner_hours"]
 
 
 def test_unmetered_relay_time_is_the_fallback_basis():
