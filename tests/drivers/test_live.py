@@ -495,3 +495,35 @@ async def test_unread_relay_and_marginal_metering_reach_the_snapshot_and_alerts(
     assert (await drv.snapshot(Mode.AUTO, {}, False, set())).relay_unread is True
     relay.meter_lost, relay.reachable = False, False
     assert (await drv.snapshot(Mode.AUTO, {}, False, set())).relay_unread is True
+
+
+async def test_the_driver_passes_meter_memory_to_and_from_the_relay(fake_shelly):
+    s = site()
+    cfg = dataclasses.replace(s.shelly, host=fake_shelly.host)
+
+    def driver():
+        fake_shelly.seen_nc = set()
+        rpc = ShellyRpc(fake_shelly.host, "pw", fake_shelly.session)
+        return LiveDriver(
+            s, Bus().publish, ShellyBoiler(cfg, rpc), clock=Clock(), wall=lambda: WALL
+        )
+
+    drv = driver()
+    assert drv.meter_memory()["heating"]["proven"] is False
+    fake_shelly.switches[0] = {"output": True, "apower": 181.0}
+    await drv.snapshot(Mode.AUTO, {}, False, set())
+    saved = json.loads(json.dumps(drv.meter_memory()))
+    assert saved["heating"]["proven"] is True and saved["store"]["proven"] is False
+
+    fake_shelly.switches[0] = {"output": True, "apower": 55.0}
+    assert (await driver().snapshot(Mode.AUTO, {}, False, set())).heating_burner is None
+    again = driver()
+    again.restore_meter_memory(saved)
+    assert (await again.snapshot(Mode.AUTO, {}, False, set())).heating_burner is False
+
+
+def test_a_driver_without_a_relay_has_no_meter_memory():
+    drv, _, _ = make()
+    assert drv.meter_memory() == {}
+    drv.restore_meter_memory({"heating": {"proven": True}})  # ignored
+    assert drv.meter_memory() == {}

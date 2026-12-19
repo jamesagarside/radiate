@@ -51,8 +51,9 @@ MAX_WINDOWS = 4
 FROST_C = 7.0  # a room held this low all day wants no fallback heat
 # The watchdog script's own `HEATING` windows, used when the schedules give none.
 DEFAULT_HEATING_WINDOWS = [[330, 510], [960, 1350]]
-# Metering checks (`BurnerMeter.problem`): a channel with this much relay-on time and no
-# firing seen, or a firing level this close to the threshold, can't be trusted to count.
+# A channel with this much relay-on time and no firing reading loses its proof, or, if it
+# has none, is reported (`BurnerMeter.problem`), as is a firing level within this margin
+# of the threshold: neither can be trusted to count the burner.
 NO_FIRING_AFTER_S = 24 * 3600.0
 MARGIN = 0.15
 LEVEL_READINGS = 15  # readings the firing level is the median of
@@ -211,15 +212,19 @@ class BurnerMeter:
     switches a low-current demand line, the burner's load never passes through it and a
     low reading proves nothing. Until then, None. The proof is kept across restarts
     (`dump`, `restore`), so a restart does not count relay time as burner time until
-    the burner next fires.
+    the burner next fires. It lapses after `NO_FIRING_AFTER_S` of relay-on time without
+    a firing reading: the wiring might have changed, or one stray reading proved it.
     """
 
     threshold_w: float = 100.0
     hysteresis_w: float = 20.0
     proven: bool = False
     firing: bool = False
-    lost: bool = False  # proven, but the last reading had no power value
-    quiet_s: float = 0.0  # relay-on time read since the channel last showed firing
+    # Proven and on, but the last reading had no power value. A relay that is off fires
+    # nothing, so there is nothing to lose.
+    lost: bool = False
+    # Relay-on time read since the channel last showed firing, or since its proof lapsed.
+    quiet_s: float = 0.0
     # The last readings at or near the threshold and above: their median is the level the
     # burner reads at while it fires, whether or not that is enough to count.
     high: list[float] = field(default_factory=list)
@@ -228,7 +233,7 @@ class BurnerMeter:
         """The burner as of this reading, or None when the channel is not metered.
         `dt_s`: the time since the reading before."""
         if status is None or status.apower is None:
-            self.lost = self.proven
+            self.lost = self.proven and (status is None or status.output)
             return None
         self.lost = False
         if status.output:
@@ -237,6 +242,9 @@ class BurnerMeter:
             self.high = [*self.high, status.apower][-LEVEL_READINGS:]
         if status.apower >= self.threshold_w:
             self.proven = self.firing = True
+            self.quiet_s = 0.0
+        elif self.proven and self.quiet_s >= NO_FIRING_AFTER_S:
+            self.proven = self.firing = False
             self.quiet_s = 0.0
         elif not status.output or status.apower < self.threshold_w - self.hysteresis_w:
             self.firing = False
@@ -250,12 +258,13 @@ class BurnerMeter:
     @property
     def problem(self) -> str | None:
         """Why this channel may not count firing properly: `level` (its firing level is
-        within 15 % of the threshold), `no_firing` (24 hours of relay-on time without a
-        firing reading), or None."""
+        within 15 % of the threshold), `no_firing` (unproven after 24 hours of relay-on
+        time), or None."""
         level = self.level_w
         if level is not None and abs(level - self.threshold_w) <= MARGIN * self.threshold_w:
             return "level"
-        return "no_firing" if self.quiet_s >= NO_FIRING_AFTER_S else None
+        unproven = not self.proven and self.quiet_s >= NO_FIRING_AFTER_S
+        return "no_firing" if unproven else None
 
     def dump(self) -> dict[str, Any]:
         return {"proven": self.proven, "quiet_s": self.quiet_s, "high": list(self.high)}
@@ -415,7 +424,7 @@ class ShellyBoiler:
 
     @property
     def meter_lost(self) -> bool:
-        """A channel that has shown the burner firing gave no power reading this time."""
+        """A channel that is on, and has shown the burner firing, gave no power reading."""
         return self._meters is not None and any(m.lost for m in self._meters)
 
     def _channels(self) -> tuple[tuple[str, int], tuple[str, int]]:

@@ -340,6 +340,35 @@ def test_a_channel_that_never_fires_is_marginal_after_24_hours_on():
     assert m.problem is None and m.proven
 
 
+def test_a_proof_lapses_after_24_hours_on_without_firing():
+    m = BurnerMeter()
+    reading(m, 180.0)
+    reading(m, 55.0, 1439)
+    assert m.proven and m.firing is False and m.problem is None
+    assert m.update(SwitchStatus(output=True, apower=55.0), 60.0) is None  # unknown again
+    assert not m.proven and m.problem is None  # not reported while it was proven
+    reading(m, 55.0, 1440)
+    assert m.problem == "no_firing"  # unproven for 24 hours of its own
+    reading(m, 180.0)
+    assert m.proven and m.firing and m.problem is None
+
+
+def test_a_satisfied_store_is_not_reported_while_its_metering_is_proven():
+    m = BurnerMeter()
+    reading(m, 125.0, 10)
+    reading(m, 0.0, 1439)  # the store relay on, and the store hot
+    assert m.proven and m.problem is None
+
+
+def test_only_a_channel_that_is_on_can_lose_its_reading():
+    m = BurnerMeter()
+    reading(m, 180.0)
+    reading(m, None, output=False)
+    assert not m.lost
+    reading(m, None)
+    assert m.lost
+
+
 def test_one_reading_after_a_long_gap_adds_little_relay_time():
     m = BurnerMeter()
     m.update(SwitchStatus(output=True, apower=4.0), 30 * 3600.0)
