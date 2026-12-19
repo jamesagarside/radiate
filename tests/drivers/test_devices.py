@@ -236,7 +236,7 @@ def test_problems_and_status():
     assert unknown.view(LIMITS)["signal"] is None
 
 
-def test_alerts_room_first_and_no_repeat_of_trv_offline():
+def test_alerts_room_first_no_repeat_of_trv_offline_and_no_routers():
     devices = [
         DeviceHealth("trv_l", "trv", "lounge", "Lounge", battery_pct=5, available=False),
         DeviceHealth("temp_l", "sensor", "lounge", "Lounge", linkquality=12, available=True),
@@ -247,7 +247,6 @@ def test_alerts_room_first_and_no_repeat_of_trv_offline():
     assert got == [
         ("device.low_battery", "Lounge: TRV battery low", "lounge"),
         ("device.weak_signal", "Lounge: room sensor signal weak", "lounge"),
-        ("device.offline", "plug_hall: router not reachable", None),
         ("device.low_battery", "Outdoor sensor battery low", None),
     ]
 

@@ -182,6 +182,10 @@ class RoomInput:
     trv_age_s: float = 0.0
     trv_available: bool = True
     trv_heating: bool | None = None  # TRV running_state == heat
+    # The TRV regulates on the room sensor (`temperature_sensor_select` is
+    # `remote_temperature`), so `trv_temperature` repeats the room's temperature and says
+    # nothing about its radiator. False: its own sensor, or not known.
+    trv_on_room_sensor: bool = False
     opening_echo: int | None = None
     humidity: float | None = None
     setpoint: float = 18.0

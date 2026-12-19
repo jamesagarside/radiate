@@ -275,8 +275,8 @@ The part of the TRV writer that resends a setting when the TRV's reported value 
 Code: `TrvWriter.plan`, `TrvWriter.failed`, `RECONCILE_GRACE_S`, `MAX_ATTEMPTS`, alert `driver.write_failed`, `RoomInput.trv_rejected`, learning gate `valve_rejected`, API `rooms[].valve.rejected`.
 
 **Schedule mirror**:
-Radiate writes each room's weekly schedule into its TRVZB and runs the valve in `auto` mode, so the valve follows the schedule if Radiate stops. For a household room it writes the valve schedule for everyone at home, which includes the fixed preheat, whoever is away (fail warm).
-Code: `TrvOptions.schedule_mirror`, `WeekSchedule.trvzb_payload`, config key `trv.schedule_mirror`.
+Radiate writes each room's weekly schedule into its TRVZB. The valve runs in `auto` while that schedule has the setpoint Radiate wants, and then follows it if Radiate stops. Otherwise it runs in `heat`, and keeps the last setpoint it was sent ([ADR-0010](adr/0010-valve-auto-only-on-schedule.md)). For a household room it writes the valve schedule for everyone at home, which includes the fixed preheat, whoever is away (fail warm).
+Code: `TrvOptions.schedule_mirror`, `WeekSchedule.trvzb_payload`, `scheduled_setpoint`, `upcoming_setpoint`, config key `trv.schedule_mirror`.
 
 ## Room model and learning
 
@@ -465,9 +465,13 @@ Code: `HouseConfig.comfort_horizon_s`.
 _Avoid_: comfort limit (that is the boiler's pooling threshold in K).
 
 **Optimum start**:
-Heating a room early so it reaches its next scheduled setpoint on time, based on its learned heating gain and arrival lag. It looks up to three hours ahead (3.25 hours in `eco` for a room with room use, which may have waited down at its damp floor), or as far as the return warm-up for a return. It never starts during quiet hours.
+Heating a room early so it reaches its next scheduled setpoint on time, based on its learned heating gain and arrival lag. It looks up to three hours ahead (3.25 hours in `eco` for a room with room use, which may have waited down at its damp floor), or as far as the return warm-up for a return. It never starts during quiet hours. A warm-up its warm period overtakes becomes a held warm-up.
 Code: `_preheat_due`, `PREHEAT_MAX_S`, `PREHEAT_USE_MAX_S`, `RoomInput.preheat_max_s`, `RoomState.preheating`, UI badge "Preheating".
 _Avoid_: preheat as a noun for the feature; use "preheating" for the room state.
+
+**Held warm-up**:
+A warm-up that optimum start had due but that is unfinished when its warm period begins, because quiet hours held it back or it ran out of time. The room may still fire the boiler on its own until it is warm, for at most twice the time planned (3 hours at most), or longer while it is still warming. A setback room, or one with a stuck valve, may not. Once the time is up, the ordinary rules of the demand mode decide, in `eco` and in `comfort`.
+Code: `RoomState.warm_up_to`, `RoomState.late`, `RoomState.late_until`, `RoomState.late_gain`, `RoomState.gave_up`, `_track_warm_up`, `LATE_MARGIN`, `LATE_MAX_S`, reason `demand.late`.
 
 **Deadline**:
 The time until a preheating room's next scheduled setpoint applies. The allocator throttles a preheating room only as far as still gets it there in time.
@@ -584,8 +588,8 @@ During lead and firing, the rooms calling or topped up, each counted as one full
 Code: `HouseConfig.sink_min`, `_ensure_sink`.
 
 **Stuck valve**:
-A radiator that stays cold for three burns in a row while its valve should be open and other radiators warm. Radiate alerts and stops trusting that valve until it warms again.
-Code: `ValveCheck` in `radiate.core.health`, reason `valve.stuck`, API `rooms[].valve` (`untrusted`, `misses`), HA binary sensor "Stuck valve", UI line "Valve may be stuck".
+A radiator that stays cold for three burns in a row while its valve should be open and other radiators warm. Radiate alerts and stops trusting that valve until it warms again. Where the TRV reports the room sensor's reading as its own, Radiate judges the room's rise instead, for each 90 minutes it takes heat, so one long burn can raise the alert. In a room with its own heat source, it takes three warm burns with no cold stretch between to clear it.
+Code: `ValveCheck` in `radiate.core.health` (`observe`, `observe_room`), `RoomInput.trv_on_room_sensor`, reason `valve.stuck`, API `rooms[].valve` (`untrusted`, `misses`), HA binary sensor "Stuck valve", UI line "Valve may be stuck".
 
 **TRV disagrees**:
 A calling room whose TRV reports `idle` for 20 minutes while the burner fires and its valve is open for it. Usually the TRV is comparing with its own sensor beside the radiator (no external input, or one that lapsed). Radiate steps the TRV setpoint up 0.5 K every 10 minutes, to at most target + 3 K, until the room stops calling, and alerts.

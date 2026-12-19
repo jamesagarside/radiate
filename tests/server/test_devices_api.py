@@ -50,12 +50,13 @@ async def test_demo_devices_show_every_kind_of_problem(client):
     for d in body["devices"]:
         assert d["status"] in {"ok", "attention", "offline"}
         assert d["signal"] in {None, "weak", "fair", "strong"}
-    # The same problems reach the overview as alerts.
+    # The same problems reach the overview as alerts, but not a router's: Radiate doesn't
+    # use it.
     state = await (await client.get("/api/v1/state", headers=H)).json()
     codes = {(a["code"], a["room_id"]) for a in state["alert_details"]}
     assert ("device.low_battery", "bedroom_3") in codes
     assert ("device.weak_signal", "bathroom") in codes
-    assert ("device.offline", None) in codes
+    assert ("device.offline", None) not in codes
 
 
 async def test_scan_then_rate_limit(client):

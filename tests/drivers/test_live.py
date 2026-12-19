@@ -102,6 +102,17 @@ async def test_snapshot_maps_devices_and_schedule():
     assert snap.rooms["bedroom_1"].temperature_age_s == pytest.approx(3700)
 
 
+async def test_snapshot_says_which_trvs_are_on_the_room_sensor():
+    drv, _, _ = make()
+    feed(drv)
+    for trv, select in (("trv_lounge", "remote_temperature"), ("trv_toilet", "local_temperature")):
+        payload = json.dumps({"temperature_sensor_select": select})
+        drv.handle_message(f"zigbee2mqtt/{trv}", payload.encode())
+    rooms = (await drv.snapshot(Mode.AUTO, {}, False, set())).rooms
+    assert rooms["lounge"].trv_on_room_sensor and not rooms["toilet"].trv_on_room_sensor
+    assert not rooms["bedroom_1"].trv_on_room_sensor  # not reported: not assumed
+
+
 async def test_unheated_room_records_its_sensor_and_nothing_else():
     data = yaml.safe_load(EXAMPLE.read_text())
     data["rooms"].append({"id": "utility", "name": "Utility room", "role": "unheated"})
@@ -169,7 +180,8 @@ async def test_live_publishes_and_close_bump_waits():
     await drv.drain()
     ((topic, payload),) = bus.sets()
     assert topic == "zigbee2mqtt/trv_bedroom_1/set"
-    assert payload["system_mode"] == "auto" and payload["smart_temperature_control"] is False
+    # 20.5 °C is not what the TRV's own schedule has at 06:00 (16 °C), so it holds in `heat`.
+    assert payload["system_mode"] == "heat" and payload["smart_temperature_control"] is False
     assert payload["temperature_sensor_select"] == "remote_temperature"
     assert payload["external_temperature_input"] == 17.0
     bus.sent.clear()

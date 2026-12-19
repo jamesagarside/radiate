@@ -2,6 +2,7 @@
 
 import pytest
 
+from radiate.core import EngineState, HouseConfig, RoomConfig, RoomInput, Snapshot, decide
 from radiate.core.accounting import Ledger, balance_score
 
 MIN = 60.0
@@ -493,3 +494,22 @@ def test_a_lost_power_reading_is_counted_once():
     # The store's reading alone: nothing stands in for it.
     s = lost_power(relay_on=False, store=True).summary(None)
     assert (s["fallback_s"], s["relay_unread_s"]) == (0, 2700)
+
+
+def test_a_room_on_its_trv_fallback_is_left_out_of_comfort():
+    # A dead sensor held at 15 °C used to log every minute of the day as too cold.
+    cfg = HouseConfig(rooms=(RoomConfig("kitchen", "Kitchen"), RoomConfig("bed", "Bedroom")))
+
+    def below(age_s: float) -> dict[str, float]:
+        st = EngineState.new(cfg)
+        for m in range(30):
+            kitchen = RoomInput(
+                temperature=15.0, temperature_age_s=age_s, trv_temperature=15.0, setpoint=18.0
+            )
+            bed = RoomInput(temperature=15.0, trv_temperature=15.0, setpoint=18.0)
+            rooms = {"kitchen": kitchen, "bed": bed}
+            decide(cfg, Snapshot(m * MIN, 12 * 60, 5.0, rooms, False, False), st)
+        return st.ledger.summary(None)["comfort_minutes_below"]
+
+    assert set(below(0.0)) == {"kitchen", "bed"}
+    assert set(below(6 * 3600.0)) == {"bed"}

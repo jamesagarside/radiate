@@ -9,6 +9,8 @@ from radiate.drivers.z2m import (
     parse_availability,
     parse_rejection,
     reading_age,
+    scheduled_setpoint,
+    upcoming_setpoint,
 )
 
 TRV_STATE = {
@@ -82,17 +84,21 @@ def test_reading_age_and_availability():
 
 def test_first_plan_sends_governed_settings():
     w = TrvWriter("trv_a", remote_sensor=True)
-    (write,) = w.plan(action(), None, 0.0)
+    (write,) = w.plan(action(), None, 0.0, scheduled=20.5)
     assert write.device == "trv_a" and write.delay_s == 0
     assert write.payload == {
         "valve_closing_degree": 100,
         "smart_temperature_control": False,
-        "system_mode": "auto",
+        "system_mode": "auto",  # and no setpoint, which would end `auto`
         "temperature_sensor_select": "remote_temperature",
-        "occupied_heating_setpoint": 20.5,
         "valve_opening_degree": 60,
         "external_temperature_input": 19.8,
     }
+    # Off its schedule, or with no schedule to compare with, it holds the setpoint in `heat`.
+    for scheduled in (16.0, None):
+        (write,) = TrvWriter("t", remote_sensor=True).plan(action(), None, 0.0, scheduled=scheduled)
+        assert write.payload["system_mode"] == "heat"
+        assert write.payload["occupied_heating_setpoint"] == 20.5
 
 
 def test_only_changes_are_sent():
@@ -139,25 +145,145 @@ def test_close_bump():
 def test_reconciler_resends_then_gives_up():
     store = DeviceStore("z", {"t"})
     w = TrvWriter("t", remote_sensor=True)
-    w.plan(action(opening=60), None, 0.0)
+    w.plan(action(opening=60), None, 0.0, scheduled=20.5)
     store.handle("z/t", json.dumps({**TRV_STATE, "valve_opening_degree": 30}), 10.0)
     echo = store.get("t")
-    assert w.plan(action(opening=60), echo, 200.0) == []  # inside the grace period
-    (write,) = w.plan(action(opening=60), echo, 301.0)
+    assert w.plan(action(opening=60), echo, 200.0, scheduled=20.5) == []  # inside the grace period
+    (write,) = w.plan(action(opening=60), echo, 301.0, scheduled=20.5)
     assert write.payload == {"valve_opening_degree": 60}
-    (write,) = w.plan(action(opening=60), echo, 602.0)
-    assert w.plan(action(opening=60), echo, 903.0) == []
+    (write,) = w.plan(action(opening=60), echo, 602.0, scheduled=20.5)
+    assert w.plan(action(opening=60), echo, 903.0, scheduled=20.5) == []
     assert "valve_opening_degree" in w.failed
     # A new target clears the failure.
-    (write,) = w.plan(action(opening=70), echo, 1000.0)
+    (write,) = w.plan(action(opening=70), echo, 1000.0, scheduled=20.5)
     assert write.payload == {"valve_opening_degree": 70} and not w.failed
 
 
-def test_setpoint_reasserted_after_trv_schedule_transition():
+def test_a_failed_setting_is_retried_and_clears_when_it_lands():
+    store = DeviceStore("z", {"t"})
+    w = TrvWriter("t", remote_sensor=True)
+    store.handle("z/t", json.dumps({**TRV_STATE, "valve_opening_degree": 30}), 0.0)
+    for now in (0.0, 301.0, 602.0, 903.0):
+        w.plan(action(), store.get("t"), now, scheduled=20.5)
+    assert "valve_opening_degree" in w.failed
+    assert w.plan(action(ext=None), store.get("t"), 1800.0, scheduled=20.5) == []  # not every tick
+    (write,) = w.plan(action(ext=None), store.get("t"), 602.0 + 3600, scheduled=20.5)
+    assert write.payload == {"valve_opening_degree": 60}
+    assert "valve_opening_degree" in w.failed  # reported until it lands
+    store.handle("z/t", json.dumps(TRV_STATE), 4300.0)
+    assert w.plan(action(ext=None), store.get("t"), 4310.0, scheduled=20.5) == [] and not w.failed
+
+
+# --- `auto` and `heat` (ADR-0010) ---------------------------------------------------------
+
+
+class Trvzb:
+    """How a TRVZB takes `system_mode` and a setpoint, from the reference install's log: a
+    setpoint written in `auto` drops it to `heat`; entering `auto` applies its schedule."""
+
+    def __init__(self, scheduled: float):
+        self.scheduled, self.mode, self.setpoint, self.changes = scheduled, "heat", 16.0, 0
+        self.store = DeviceStore("z", {"t"})
+
+    def take(self, writes, now: float):
+        for write in writes:
+            for key, value in write.payload.items():
+                before = self.mode
+                if key == "system_mode":
+                    self.mode = value
+                    if value == "auto":
+                        self.setpoint = self.scheduled
+                elif key == "occupied_heating_setpoint":
+                    self.setpoint, self.mode = value, "heat"
+                self.changes += self.mode != before
+        state = {"system_mode": self.mode, "occupied_heating_setpoint": self.setpoint}
+        self.store.handle("z/t", json.dumps({**TRV_STATE, **state}), now)
+
+    def run(self, w, setpoint, start, minutes, believed=None):
+        believed = self.scheduled if believed is None else believed
+        for m in range(start, start + minutes):
+            echo = self.store.get("t") if m else None
+            act = action(setpoint=setpoint, ext=None)
+            self.take(w.plan(act, echo, m * 60.0, scheduled=believed), m * 60.0)
+
+
+def test_a_setpoint_off_the_schedule_holds_in_heat_without_flapping():
+    trv, w = Trvzb(scheduled=16.0), TrvWriter("t", remote_sensor=True)
+    trv.run(w, 20.5, 0, 180)
+    assert (trv.mode, trv.setpoint, trv.changes) == ("heat", 20.5, 0)
+    assert not w.failed
+
+
+def test_back_on_the_schedule_the_trv_returns_to_auto_and_stays():
+    trv, w = Trvzb(scheduled=16.0), TrvWriter("t", remote_sensor=True)
+    trv.run(w, 20.5, 0, 30)
+    trv.run(w, 16.0, 30, 180)
+    assert (trv.mode, trv.setpoint, trv.changes) == ("auto", 16.0, 1)
+    # Its schedule moves on by itself, in step with Radiate's setpoint.
+    trv.scheduled = trv.setpoint = 20.0
+    trv.run(w, 20.0, 210, 180)
+    assert (trv.mode, trv.setpoint, trv.changes) == ("auto", 20.0, 1)
+    assert not w.failed
+
+
+def test_a_trv_whose_schedule_disagrees_is_held_in_heat():
+    # Its clock is out, or it lost the schedule: Radiate's setpoint wins, without a flap.
+    trv, w = Trvzb(scheduled=12.0), TrvWriter("t", remote_sensor=True)
+    trv.run(w, 18.0, 0, 55, believed=18.0)
+    assert (trv.mode, trv.setpoint) == ("heat", 18.0)
+    assert trv.changes == 2  # into `auto` once, and out again
+    assert not w.failed
+
+
+def test_a_trv_resting_in_auto_stays_still_through_quiet_hours():
+    # The valve's week starts its warm period by the fixed preheat, at 05:30, inside quiet
+    # hours (22:30 to 06:00). Radiate holds 12 °C until they end.
+    week, quiet = parse_week("00:00/12 05:30/18 22:00/12").trvzb_payload(), ((1350, 360), None)
+    trv, w = Trvzb(scheduled=12.0), TrvWriter("t", remote_sensor=True)
+    setpoints = set()
+    for m in range(4 * 60, 6 * 60):
+        trv.scheduled = scheduled_setpoint(week, 0, m)
+        if trv.mode == "auto":
+            trv.setpoint = trv.scheduled  # it moves by itself, before Radiate's next tick
+        setpoints.add(trv.setpoint)
+        ahead = upcoming_setpoint(week, 0, m, quiet)
+        echo, now = trv.store.get("t"), m * 60.0
+        act = action(setpoint=12.0, ext=None)
+        trv.take(w.plan(act, echo, now, scheduled=trv.scheduled, upcoming=ahead), now)
+        if m == 5 * 60:
+            assert trv.mode == "auto"
+            setpoints.clear()
+    assert setpoints == {12.0} and trv.mode == "heat"
+
+
+def test_upcoming_setpoint_only_inside_quiet_hours():
+    week = parse_week("00:00/16 06:00/20 22:00/12").trvzb_payload()
+    night = ((1350, 360), None)
+    assert upcoming_setpoint(week, 0, 5 * 60, night) == 16
+    assert upcoming_setpoint(week, 0, 5 * 60 + 55, night) is None  # quiet hours end with it
+    assert upcoming_setpoint(week, 6, 23 * 60 + 57, night) == 16  # over midnight, into Monday
+    assert upcoming_setpoint(week, 0, 12 * 60, night) is None
+    assert upcoming_setpoint(week, 0, 5 * 60, (None, None)) is None
+
+
+def test_scheduled_setpoint():
+    week = parse_week("00:00/16 07:00/20 22:00/16").trvzb_payload()
+    assert scheduled_setpoint(week, 0, 0) == 16
+    assert scheduled_setpoint(week, 6, 7 * 60) == 20
+    assert scheduled_setpoint(week, 3, 23 * 60) == 16
+    assert scheduled_setpoint({}, 0, 0) is None
+    assert scheduled_setpoint({"weekly_schedule_monday": "nonsense"}, 0, 0) is None
+
+
+def test_setpoint_changed_on_the_valve_is_reasserted():
     store = DeviceStore("z", {"t"})
     w = TrvWriter("t", remote_sensor=True)
     w.plan(action(setpoint=21.0), None, 0.0)
-    store.handle("z/t", json.dumps({**TRV_STATE, "occupied_heating_setpoint": 16}), 500.0)
+    store.handle(
+        "z/t",
+        json.dumps({**TRV_STATE, "system_mode": "heat", "occupied_heating_setpoint": 16}),
+        500.0,
+    )
     (write,) = w.plan(action(setpoint=21.0), store.get("t"), 621.0)
     assert write.payload == {"occupied_heating_setpoint": 21.0}
 
