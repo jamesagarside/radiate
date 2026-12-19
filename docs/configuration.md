@@ -246,7 +246,7 @@ For example, a 0.35 US gal/h nozzle at 10 bar burns 1.58 L/h. Radiate warns when
 
 | Key | Default | Meaning |
 |---|---|---|
-| `schedule_mirror` | `true` | Write each room's schedule into its TRVZB and run the valve in `auto` mode, so it follows the schedule if Radiate stops. With `false`, valves run in `heat` mode |
+| `schedule_mirror` | `true` | Write each room's schedule into its TRVZB, and run the valve in `auto` while that schedule has the setpoint Radiate wants. If Radiate stops, a valve in `auto` follows its schedule. A valve in `heat` keeps its last setpoint, which is usually 12 °C in quiet hours ([ADR-0010](adr/0010-valve-auto-only-on-schedule.md)). With `false`, valves always run in `heat` |
 | `external_keepalive_min` | 25 | Resend the room temperature at least this often. The TRVZB reverts to its own sensor after about 2 hours without one |
 
 ### monitoring

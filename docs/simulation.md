@@ -2,7 +2,7 @@
 
 November 2026. Simulator: `src/radiate/sim` (spec section 11). Reproduce with `radiate sim --days 5 --seed N` for seeds 1 to 3 (add `--demand-mode comfort` for the comfort figures), or the tests in `tests/sim`. [Room use in eco](#room-use-in-eco) has its own command, `radiate sim-efficiency`.
 
-The first table was rerun on 23 November 2026 with burner metering (see [burner metering](#burner-metering)), and again on 24 November 2026 at the top of the review stack, seeds 1 to 3, with the same figures digit for digit. [Eco and comfort demand modes](#eco-and-comfort-demand-modes) and [learning memory and change detection](#learning-memory-and-change-detection) were run on 20 November 2026, with the two-year learning memory and the `eco` demand mode as defaults. The balancing and valve tables were run on 19 November 2026 at commit `925b7a1`, before those changes, and have not been rerun. `tests/sim` passes.
+The first table was rerun on 23 November 2026 with burner metering (see [burner metering](#burner-metering)), and again on 24 November 2026 at the top of the review stack, seeds 1 to 3, with the same figures digit for digit. It was last rerun on 19 December 2026 with the valve model of [ADR-0010](#valves-that-leave-auto). [Eco and comfort demand modes](#eco-and-comfort-demand-modes) and [learning memory and change detection](#learning-memory-and-change-detection) were run on 20 November 2026, with the two-year learning memory and the `eco` demand mode as defaults. The balancing and valve tables were run on 19 November 2026 at commit `925b7a1`, before those changes, and have not been rerun. `tests/sim` passes.
 
 The simulator is a plausible model of the reference house, not a measurement of it. Treat these results as a check on the algorithm's direction, and expect the real house to differ. The first real-world check is the reference install.
 
@@ -19,22 +19,22 @@ The simulator is a plausible model of the reference house, not a measurement of 
 
 | Metric | Smart TRVs | Radiate |
 |---|---|---|
-| Comfort deficit (K·h below setpoint − 0.5 K, occupied) | 314.9 | 21.4 |
+| Comfort deficit (K·h below setpoint − 0.5 K, occupied) | 314.9 | 18.7 |
 | Worst arrival after occupancy starts (min) | 330 (never) | 120 |
-| Relay starts | 71 | 13 |
-| Mean relay burn (min) | 28 | 169 |
+| Relay starts | 71 | 11 |
+| Mean relay burn (min) | 28 | 200 |
 | Minimum burn violations | 15 | 0 |
 | Minimum off violations | 37 | 0 |
-| Physical burner starts | 117 | 97 |
-| Burner hours | 22.9 | 25.0 |
+| Physical burner starts | 117 | 96 |
+| Burner hours | 22.9 | 24.8 |
 | Relay time with no TRV open | 0 % | 0 % |
 
 Notes on reading this table:
 
 - **Comfort is the big win, mostly from optimum start.** Smart TRVs start heating at the scheduled time and the slow rooms never catch up. Radiate starts each room early, from its learned warm-up rate.
-- **Radiate burns more oil here (+9 %),** because it actually heats the house to setpoint. This is a comfort result, not a saving. Savings claims need the real house.
-- **Relay starts fall by 82 % and burns are six times longer,** and the oil-burner guards are never violated. Before the opening hold (below) it was 85 % and seven times.
-- **Physical burner starts fall by 17 %.** The oversized boiler's own thermostat still cycles the burner inside long heating calls. Radiate now sees and counts those burner starts (spec 5.6), but does not yet act on them; keeping enough radiators open during a burn to cut them is the next optimisation target (spec open question 1).
+- **Radiate burns more oil here (+8 %),** because it actually heats the house to setpoint. This is a comfort result, not a saving. Savings claims need the real house.
+- **Relay starts fall by 85 % and burns are seven times longer,** and the oil-burner guards are never violated.
+- **Physical burner starts fall by 18 %.** The oversized boiler's own thermostat still cycles the burner inside long heating calls. Radiate now sees and counts those burner starts (spec 5.6), but does not yet act on them; keeping enough radiators open during a burn to cut them is the next optimisation target (spec open question 1).
 - The smart-TRV baseline's arrival spread is not meaningful: its rooms mostly never reach setpoint within the window, so every room scores the same.
 
 ## Opening hold
@@ -54,7 +54,7 @@ On seeds 1 to 3 alone the median arrival spread rises from 17 to 28 minutes and 
 
 ## Valves that leave `auto`
 
-19 December 2026. The simulated valve now behaves as the TRVZBs on the reference install do ([ADR-0010](adr/0010-valve-auto-only-on-schedule.md)): it follows its own schedule only while that agrees with Radiate, and otherwise holds Radiate's setpoint in `heat`. Before, its schedule replaced Radiate's setpoint for up to a minute at each transition. The headline table above was run before this change. Radiate's figures before and after, per seed (`radiate sim --days 5`):
+19 December 2026. The simulated valve now behaves as the TRVZBs on the reference install do ([ADR-0010](adr/0010-valve-auto-only-on-schedule.md)): it follows its own schedule only while that agrees with Radiate, and otherwise holds Radiate's setpoint in `heat`. Before, its schedule replaced Radiate's setpoint for up to a minute at each transition. The headline table above includes this change; the tables further down were run before it. Radiate's figures before and after, per seed (`radiate sim --days 5`):
 
 | Seed | Comfort deficit (K·h) | Median arrival spread (min) | Relay starts | Mean relay burn (min) | Burner starts | Burner hours |
 |---|---|---|---|---|---|---|
@@ -67,7 +67,7 @@ On seeds 1 to 3 alone the median arrival spread rises from 17 to 28 minutes and 
 
 Relay starts fall or stay the same on every seed. Comfort and arrival spread move both ways.
 
-The same change to Radiate lets a room finish a warm-up that its warm period overtook ([spec 5.8](spec.md#58-room-use-in-demand)). On its own it changes none of the figures above, and in `radiate sim-efficiency` only the `owner_cold` scenario, where relay starts go from 115 to 114 and the warm-period deficit from 13,054 to 13,180 K·min. These scenarios have no quiet hours, which is where the reference install needed it. `owner_cold` failed the damp floor check before these changes and still does: 17 room-minutes below 12 °C a run before, 4 with the warm-up change alone, 34 with both.
+The same change to Radiate lets a room finish a warm-up that its warm period overtook ([spec 5.8](spec.md#58-room-use-in-demand)). On its own it changes none of the figures above, and in `radiate sim-efficiency` only the `owner_cold` scenario, where relay starts go from 115 to 114 and the warm-period deficit from 13,054 to 13,180 K·min. These scenarios have no quiet hours, which is where the reference install needed it. `cold` and `owner_cold` failed the damp floor check before these changes and still do: room-minutes below 12 °C a run go from 32 to 4 in `cold` and from 17 to 34 in `owner_cold` (4 with the warm-up change alone). The other checks pass in all five scenarios.
 
 ## Burner metering
 
@@ -295,7 +295,9 @@ Every variant left the toilet short of heat and raised the house comfort deficit
 
 ## Failure tests
 
-- **Crash:** Radiate stops at midday during setback. TRVs pick up their mirrored on-device schedules and the Shelly watchdog runs the boiler. Comfort degrades to about the smart-TRV level (within 10 %), with no guard violations.
+- **Crash on schedule:** Radiate stops at midday during setback, with the valves in `auto`. They follow their mirrored schedules and the Shelly watchdog runs the boiler. Comfort degrades to about the smart-TRV level (within 10 %), with no guard violations.
+- **Crash while held low:** Radiate stops at 02:00 in quiet hours, with every valve in `heat` at 12 °C below its 16 °C night setpoint. The valves stay there: the comfort deficit is 1028 K·h against 372 for a midday crash with the same quiet hours, and the coldest room falls to 8.1 °C ([ADR-0010](adr/0010-valve-auto-only-on-schedule.md) has the other cases).
+- **Seized valve, TRVs on the room sensor:** `run(seized_valves=..., room_sensor_trvs=True)`, where each TRV repeats its room sensor, so only the room's own rise can show a cold radiator. Each of the seven rooms with a room sensor seized in turn, seeds 1 and 2: flagged 22 to 57 hours into the run, and then for the rest of it. The slowest is the lounge, which its fire also warms. Freed after 3 days, the flag clears in 0.2 to 54 hours; the kitchen takes longest, because its range cooker could explain a rise. No healthy room is flagged in 18 runs: seeds 1 to 3, the fixed and owner schedules, outdoor means of 4, 0 and −3 °C.
 - **Fire:** five fire evenings in a row leave the lounge's learned heating gain within 35 % and loss rate within 0.03 /h of a no-fire run. With no fires, fewer than 2 hours are falsely flagged over 3 days.
 - **Watchdog hand-back:** the simulated watchdog follows the Shelly script (takes over 10 minutes after the last heartbeat, with its own minimum burn and off). Radiate comes back from a crash 3 minutes into a watchdog burn, or 3 minutes after one ended, or from a Zigbee outage in safe mode, morning and evening. No guard violations over seeds 1 to 3. Without adoption, the same runs cut a burn to 3 minutes or restarted the burner 2 to 3 minutes after it stopped.
 - **Leaking valve:** the dining valve lets 20 % of its full flow past when shut (`run(leaking_valves=...)`). Radiate flags it within three days on seeds 1 to 3: after 0.9, 2.9 and 1.9 days. With the 33-hour learning memory it took 0.7 to 0.9 days. The check counts 2 of the last 5 burns in which the dining valve stays shut while others heat, and which burns those are depends on the whole closed loop, including when optimum start begins each room.
