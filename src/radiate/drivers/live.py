@@ -33,6 +33,7 @@ from .z2m import (
     reading_age,
     scheduled_setpoint,
     trv_get_payload,
+    upcoming_setpoint,
 )
 
 LOG = logging.getLogger(__name__)
@@ -402,7 +403,9 @@ class LiveDriver:
             info = self.devices.bridge_devices.get(writer.device)
             exposes = info.exposes if info is not None else None
             scheduled = scheduled_setpoint(mirror, weekday, minute)
-            for write in writer.plan(action, echo, now, mirror, exposes, scheduled):
+            quiet = (self.cfg.quiet_hours, self.cfg.room(rid).quiet_hours)
+            upcoming = upcoming_setpoint(mirror, weekday, minute, quiet)
+            for write in writer.plan(action, echo, now, mirror, exposes, scheduled, upcoming):
                 self._send(write)
         self._last_heating, self._last_store = actions.heating_relay, actions.store_relay
         # Safe mode with no burn of Radiate's own: stop commanding the relay and stop

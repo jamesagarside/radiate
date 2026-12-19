@@ -33,6 +33,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from radiate.core.quiet import DAY_MIN, quiet_until_any
 from radiate.core.types import ValveAction
 
 from .devices import BridgeDevice, parse_bridge_devices
@@ -54,6 +55,9 @@ SETPOINT_MIN, SETPOINT_MAX = 4.0, 35.0
 EXTERNAL_MIN, EXTERNAL_MAX = 0.0, 99.9
 RECONCILE_GRACE_S = 5 * 60
 SETPOINT_GRACE_S = 2 * 60  # the TRV's own schedule can move the setpoint at a transition
+# Leave `auto` this long before a change in the TRV's schedule that Radiate won't follow,
+# so a TRV whose clock runs a little fast doesn't move first.
+MIRROR_LEAD_MIN = 5
 MAX_ATTEMPTS = 3
 # Echo tolerances: values within these are treated as matching.
 TOLERANCE = {
@@ -323,18 +327,23 @@ class TrvWriter:
     schedule_sent: dict[str, str] | None = None
     heat_until: float | None = None  # the TRV's schedule disagreed in `auto`: stay in `heat`
 
-    def desired(self, action: ValveAction, scheduled: float | None = None) -> dict[str, Any]:
+    def desired(
+        self, action: ValveAction, scheduled: float | None = None, upcoming: float | None = None
+    ) -> dict[str, Any]:
         """The settings the TRV should hold. `scheduled`: the setpoint its own copy of
-        the schedule has now, or None when unknown.
+        the schedule has now, or None when unknown. `upcoming`: the one it is about to
+        take, given only when Radiate will not follow it there.
 
         A TRVZB in `auto` that is sent a setpoint leaves for `heat`, and one that enters
         `auto` takes its schedule's setpoint. So `auto` holds only while the two agree
-        (ADR-0010).
+        (ADR-0010), and an unknown schedule counts as disagreeing.
         """
         want: dict[str, Any] = dict(GOVERNED_STATIC)
         want["valve_closing_degree"] = int(action.closing)
-        agrees = scheduled is None or _same(
-            "occupied_heating_setpoint", _setpoint(scheduled), _setpoint(action.setpoint)
+        agrees = scheduled is not None and all(
+            _same("occupied_heating_setpoint", _setpoint(s), _setpoint(action.setpoint))
+            for s in (scheduled, upcoming)
+            if s is not None
         )
         want["system_mode"] = "auto" if self.schedule_mirror and agrees else "heat"
         want["temperature_sensor_select"] = (
@@ -352,18 +361,20 @@ class TrvWriter:
         schedule: dict[str, str] | None = None,
         exposes: frozenset[str] | None = None,
         scheduled: float | None = None,
+        upcoming: float | None = None,
     ) -> list[Write]:
         """The writes for `action`. `exposes` is what the device's definition offers,
         from `bridge/devices`, or None when unknown. `scheduled` is the setpoint
-        `schedule` has now (`scheduled_setpoint`)."""
-        want = self.desired(action, scheduled)
+        `schedule` has now (`scheduled_setpoint`), `upcoming` the one it has
+        MIRROR_LEAD_MIN from now when that falls in quiet hours."""
+        want = self.desired(action, scheduled, upcoming)
         if self.heat_until is not None:
             if now < self.heat_until:
                 want["system_mode"] = "heat"
             else:
                 self.heat_until = None
         # In `auto` the TRV sets its own setpoint; writing one would end `auto`.
-        follows = want["system_mode"] == "auto" and scheduled is not None
+        follows = want["system_mode"] == "auto"
         payload: dict[str, Any] = {}
         if self.schedule_mirror and schedule is not None and schedule != self.schedule_sent:
             payload.update(schedule)  # before `auto`, which applies it
@@ -479,6 +490,21 @@ def scheduled_setpoint(schedule: dict[str, str], weekday: int, minute: int) -> f
         if start <= minute:
             current = value
     return current
+
+
+def upcoming_setpoint(
+    schedule: dict[str, str],
+    weekday: int,
+    minute: int,
+    quiet: tuple[tuple[int, int] | None, ...],
+) -> float | None:
+    """The setpoint the TRV's schedule has MIRROR_LEAD_MIN from now, if that is inside
+    `quiet` hours, where Radiate holds the valve still. None outside them: there Radiate
+    takes the same change, or moves the setpoint back a minute later."""
+    ahead = minute + MIRROR_LEAD_MIN
+    if quiet_until_any(quiet, ahead) is None:
+        return None
+    return scheduled_setpoint(schedule, weekday + ahead // DAY_MIN, ahead % DAY_MIN)
 
 
 def _setpoint(sp: float) -> float:
