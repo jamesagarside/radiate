@@ -20,9 +20,8 @@ NAME = re.compile(r"\$\{([A-Z0-9_]+)\}")
 # Values shorter than this are left in free text such as a log line, where hiding every
 # "1" would garble it. A problem at the setting itself hides a value of any length.
 HIDE_FROM_LENGTH = 4
-# Shorter than this a value can be an ordinary word, such as a user called "radiate". It is
-# found only as a whole word and in the same case, so that other text stays readable. From
-# this length on a value is found anywhere, in any case.
+# Shorter than this a value is found only as a whole word and in the same case, so that other
+# text stays readable. From this length on it is found anywhere, in any case.
 ANYWHERE_FROM_LENGTH = 8
 
 # Problems that say what a setting takes and repeat nothing it holds.
@@ -87,6 +86,16 @@ def _within(path: str, parent: str) -> bool:
 # `%3D` or `\\n` ends in a letter or a digit, and isn't part of the word after it.
 _BEFORE = r"(?:(?<!\w)|(?<=%[0-9A-Fa-f]{2})|(?<=\\[abfnrtv]))"
 _AFTER = r"(?!\w)"
+# A short value that is a word, such as a user called `radiate`, is hidden only where the text
+# shows it as a value: in quotes, after `=`, or in an address. Elsewhere it is prose, or part
+# of a name such as `radiate.server`.
+_END = r"(?![\w-]|\.\w)"
+_SHOWN = (
+    ("(?<=')", "(?=')"),
+    ('(?<=")', '(?=")'),
+    ("(?:(?<==)|(?<=//)|(?<=@))", _END),
+    ("(?<=:)", "(?=@)"),
+)
 
 
 class Hider:
@@ -105,19 +114,18 @@ class Hider:
                 for form in (value, value.strip(), value.strip().rstrip("/"), repr(value)[1:-1]):
                     if len(form) >= HIDE_FROM_LENGTH and not NAME.fullmatch(form):
                         forms[form] = part
-        self._exact = forms
-        self._any_case = {f.lower(): part for f, part in forms.items()}
-        # The longest first, so one value inside another leaves nothing behind. Before them
-        # all come what stays: a `${NAME}` already in the text, and the path of a setting,
-        # such as `mqtt.host` when the host is called `mqtt`.
+        # What stays: a `${NAME}` already in the text, and the path of a setting, such as
+        # `mqtt.host` when the host is called `mqtt`.
         key = "|".join(map(re.escape, sorted(self._keys, key=len, reverse=True)))
         self._stays = re.compile(
             rf"{NAME.pattern}|(?<![\w.])(?:{key})(?:\[\d+\])*(?:\.(?:{key})(?:\[\d+\])*)+(?![\w.])"
         )
-        longest = sorted(forms, key=len, reverse=True)
-        self._any = re.compile("|".join([self._stays.pattern, *map(_token, longest)]))
-        anywhere = [_token(f) for f in longest if len(f) >= ANYWHERE_FROM_LENGTH]
-        self._long = re.compile("|".join([self._stays.pattern, *anywhere]))
+        self._all = [(re.compile(_token(form)), part) for form, part in forms.items()]
+        self._long = [
+            (pattern, part)
+            for (pattern, part), form in zip(self._all, forms, strict=True)
+            if len(form) >= ANYWHERE_FROM_LENGTH
+        ]
 
     @classmethod
     def of(cls, raw: Any, env: Mapping[str, str]) -> Hider:
@@ -125,22 +133,38 @@ class Hider:
         return cls(raw, env)
 
     def text(self, text: str) -> str:
-        """`text` with each value replaced by its variable's name. A short value counts where
-        it stands as a whole word, so that `mqtt` doesn't change `zigbee2mqtt`. A long one
-        counts anywhere."""
-        return self._hide(self._any, text)
+        """`text` with each value replaced by its variable's name. A long value counts
+        anywhere, and a short one where it stands as a whole word, so that `1883` doesn't
+        change `118830`. A short one of letters only counts where it is shown as a value."""
+        return self._hide(self._all, text)
 
     def long(self, text: str) -> str:
         """`text` with only the long values replaced, for names that are to stay readable."""
         return self._hide(self._long, text)
 
-    def _hide(self, pattern: re.Pattern, text: str) -> str:
-        def one(m: re.Match) -> str:
-            it = m.group()
-            hidden = self._exact.get(it) or self._any_case.get(it.lower())
-            return it if hidden is None or self._stays.fullmatch(it) else hidden
-
-        return pattern.sub(one, text) if self._exact else text
+    def _hide(self, values: list[tuple[re.Pattern, str]], text: str) -> str:
+        found = []
+        for pattern, part in values:
+            m = pattern.search(text)
+            while m is not None:
+                found.append((m.start(), m.end(), part))
+                m = pattern.search(text, m.start() + 1)
+        if not found:
+            return text
+        stays = [m.span() for m in self._stays.finditer(text)]
+        out, done, last = [], 0, None
+        for start, end, part in sorted(found, key=lambda f: (f[0], -f[1])):
+            # One within another that is hidden, or within what stays, needs nothing. Of two
+            # that overlap both are named, and nothing of either is left.
+            if end <= done or any(a <= start and end <= b for a, b in stays):
+                continue
+            if start >= done:
+                out.append(text[done:start])
+                last = None
+            if part != last:
+                out.append(part)
+            done, last = end, part
+        return "".join([*out, text[done:]])
 
     def problem(self, text: str) -> str:
         """A parser's problem, "path: message". One about a setting that takes a variable
@@ -162,13 +186,23 @@ class Hider:
 
 
 def _token(form: str) -> str:
-    """A pattern for a value: a long one anywhere, and a short one as a whole word. A host
-    name can come back in the other case, so a long one is found in either."""
-    pattern = re.escape(form)
+    """A pattern for a value, percent-encoded or not: a long one anywhere, and a short one as a
+    whole word. A host name can come back in the other case, so a long one is found in either."""
+    pattern = "".join(map(_character, form))
     if len(form) >= ANYWHERE_FROM_LENGTH:
         return f"(?i:{pattern})"
+    if form.isalpha():
+        return "|".join(f"{before}{pattern}{after}" for before, after in _SHOWN)
     start = _BEFORE if re.match(r"\w", form[0]) else ""
     return start + pattern + (_AFTER if re.match(r"\w", form[-1]) else "")
+
+
+def _character(c: str) -> str:
+    """A pattern for one character, as it is or as it stands in a URL."""
+    if c.isascii() and c.isalnum():
+        return c
+    coded = "".join(f"%{b:02X}" for b in c.encode(errors="surrogateescape"))
+    return f"(?:{re.escape(c)}|(?i:{coded}){r'|\+' if c == ' ' else ''})"
 
 
 def _keys(raw: Any) -> Iterator[Any]:
