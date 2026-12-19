@@ -22,6 +22,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from radiate.core.accounting import EFFICIENCY, KWH_PER_LITRE
 from radiate.core.estimator import MEMORY_DAYS_MAX, MEMORY_DAYS_MIN
 from radiate.core.outdoor import DEFAULT_STALE_AFTER_S, OutdoorSource
 from radiate.core.types import (
@@ -169,6 +170,7 @@ class SiteConfig:
     # Where to send data besides the web UI: the OpenTelemetry export (spec 9.1).
     export: ExportConfig = field(default_factory=ExportConfig)
     notes: tuple[str, ...] = ()  # non-fatal remarks for the operator
+    warnings: tuple[str, ...] = ()  # values that load but are probably mistakes
     household: Household | None = None
     # The household's rooms: the valve's week (fixed preheat, fitted to the TRVZB) and
     # the week live control follows (see radiate.config.household).
@@ -404,6 +406,32 @@ def _heat_sinks(
 
 
 # --- sections --------------------------------------------------------------------------
+
+
+# How far the heat the nozzle's oil would give may be from the boiler's output before the
+# rating looks like a mistake, such as a nozzle size in US gal/h.
+NOZZLE_OUTPUT_RATIO = (0.6, 1.5)
+
+
+def nozzle_warning(nozzle_lph: object, output_kw: object) -> str | None:
+    """Why `boiler.nozzle_lph` looks wrong for the boiler's output, or None."""
+    for v in (nozzle_lph, output_kw):
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0:
+            return None
+    heat_kw = nozzle_lph * KWH_PER_LITRE * EFFICIENCY
+    low, high = NOZZLE_OUTPUT_RATIO
+    if low <= heat_kw / output_kw <= high:
+        return None
+    text = (
+        f"A nozzle rating of {nozzle_lph:g} L/h would give about {heat_kw:.1f} kW of heat, "
+        f"but the boiler's output is {output_kw:g} kW, so oil figures would be wrong."
+    )
+    if heat_kw < output_kw:
+        text += (
+            " If it is the nozzle size in US gal/h, convert it: L/h = US gal/h x 3.785 x "
+            f"sqrt(bar / 7), about {nozzle_lph * 3.785:.2f} L/h at 7 bar."
+        )
+    return text
 
 
 def _boiler(ctx: _Ctx, raw: dict) -> BoilerConfig:
@@ -1320,6 +1348,7 @@ def parse_site(data: Any, env: dict[str, str] | None = None) -> SiteConfig:
 
     if ctx.problems:
         raise ConfigError(ctx.problems)
+    nozzle = nozzle_warning(cfg.boiler.nozzle_lph, cfg.boiler.output_kw)
     site = SiteConfig(
         house=cfg,
         devices=devices,
@@ -1340,6 +1369,7 @@ def parse_site(data: Any, env: dict[str, str] | None = None) -> SiteConfig:
         history_days=history_days,
         export=export,
         notes=tuple(notes),
+        warnings=(f"boiler.nozzle_lph: {nozzle}",) if nozzle else (),
         room_schedules=own,
         schedule_use=schedule_use,
         file_household=household,

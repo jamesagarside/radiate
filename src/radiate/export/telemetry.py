@@ -39,7 +39,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-SCHEMA_VERSION = "1.1"
+SCHEMA_VERSION = "1.2"
 
 # Attribute types, as OTLP AnyValue carries them.
 STRING = "string"
@@ -621,7 +621,7 @@ METRICS: tuple[MetricDef, ...] = (
     _series(
         "radiate.boiler.burner.on",
         "1",
-        "1 while the burner fires, where the boiler reports it, else 0.",
+        "1 while the burner fires for heating, where the relay measures power, else 0.",
         "boiler.burner",
         room=False,
     ),
@@ -637,6 +637,27 @@ METRICS: tuple[MetricDef, ...] = (
         "1",
         "1 while the hot-water store relay reads on, else 0.",
         "store.relay",
+        room=False,
+    ),
+    _series(
+        "radiate.store.burner.on",
+        "1",
+        "1 while the burner fires for the hot-water store, where the relay measures power, else 0.",
+        "store.burner",
+        room=False,
+    ),
+    _series(
+        "radiate.store.power",
+        "W",
+        "Power through the hot-water store relay, where the relay measures it.",
+        "store.power",
+        room=False,
+    ),
+    _series(
+        "radiate.oil.level",
+        "L",
+        "The oil tank's level, from the tank sensor's readings.",
+        "oil.level",
         room=False,
     ),
     _series(
@@ -698,6 +719,24 @@ METRICS: tuple[MetricDef, ...] = (
         "{start}",
         "The most relay starts in any hour of the day.",
         "summary.max_starts_in_hour",
+    ),
+    _daily(
+        "radiate.daily.burner.starts",
+        "{start}",
+        "Times the burner lit in the day, for heating or hot water. Sent only with metering.",
+        "summary.burner.starts",
+    ),
+    _daily(
+        "radiate.daily.burner.starts_peak_hour",
+        "{start}",
+        "The most times the burner lit in any hour of the day. Sent only with metering.",
+        "summary.burner.max_starts_in_hour",
+    ),
+    _daily(
+        "radiate.daily.relay.unread_time",
+        "s",
+        "Time in the day the boiler relay could not be read, so its burner time is not counted.",
+        "summary.relay_unread_s",
     ),
     _daily("radiate.daily.burns", "{burn}", "Burns completed in the day.", "summary.burns.count"),
     _daily(

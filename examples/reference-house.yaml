@@ -44,7 +44,8 @@ boiler:
   min_off_min: 10
   max_starts_per_hour: 3
   output_kw: 13
-  # nozzle_lph: 0.35          # from the service sheet, for oil accounting
+  # nozzle_lph: 1.5           # litres an hour, for oil accounting. From a nozzle size in
+                              # US gal/h: L/h = US gal/h x 3.785 x sqrt(bar / 7)
 
 store:
   priority_over_heating: true

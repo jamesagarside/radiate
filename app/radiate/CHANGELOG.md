@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Radiate now reports the time it couldn't read the boiler relay (`relay_unread_s`). Above 10 minutes in a day it raises an alert, and with other missed time it marks the day as partial. Before, a day with the Shelly offline for 12 hours looked complete.
+- Burner starts: how often the burner itself lit, per day, in the busiest hour and in the last hour, and how many of those were relights inside one call for heat. A new suggestion says when the boiler's own thermostat keeps stopping and relighting the burner. How Radiate runs the boiler hasn't changed.
+- An alert when burner metering is marginal: the channel reads too close to the **Firing above** threshold, or has been on for 24 hours and has never read as firing. Metering that stops seeing the burner for 24 hours of relay time is no longer trusted, and the day falls back to relay time.
+- A warning when the nozzle rating doesn't fit the boiler's output, most often a nozzle size in US gal/h entered as litres per hour. The setting's help now has the conversion.
+- Raw data and OpenTelemetry series for the hot-water burner, hot-water power and oil level. The heating burner series is now filled from the Shelly too. The telemetry schema is now 1.2, which only adds to 1.1.
+- `GET /api/v1/health` returns `last_tick_age_s`, and status 503 when no tick has finished for 5 minutes, so a container's liveness probe can restart a stalled server.
+
+### Fixed
+
+- A restart no longer makes Radiate forget that burner metering works, which counted relay time as burner time until the next burn. Under 10 minutes of relay time in a day no longer marks the whole day `mixed`.
+- A failed tick or a failed save no longer stops the control loop. Radiate logs it, tries again, and raises an alert after 3 failures in a row.
+- Radiate saves its state when it's stopped with SIGTERM, as Docker, Kubernetes and systemd do. It also saves about every minute, not every 5, so a crash loses about a minute of the day's figures.
+- The whole gap after a restart now counts as time Radiate didn't see. Before, up to 5 minutes of it went unreported.
+- Stopping the server takes under a second with the web UI open. It took 10, which is when Docker kills a container.
+
+### Changed
+
+- Saved state is now format 3. Radiate brings 1.2.0's state forward with everything it has learned. If you go back to 1.2.0, it can't read the new format, so it learns again from the recorded history.
+
 ## 1.2.0
 
 ### Added

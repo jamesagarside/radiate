@@ -393,3 +393,42 @@ def test_loss_confidence_follows_the_loss_covariance():
     st = learned(confidence=0.7)
     assert round(loss_confidence(st.rooms["bedroom_1"].est), 2) == 0.7
     assert loss_confidence(EngineState.new(CFG).rooms["bedroom_1"].est) == 0.0
+
+
+# --- the burner relighting inside the relay's calls --------------------------------------
+
+
+def burner_day(starts, calls, relay_h=6.0, hours=3.0, basis="firing") -> dict:
+    return {
+        "basis": basis,
+        "relay_hours": relay_h,
+        "starts": calls,
+        "burner": {"metered": True, "heating_starts": starts, "heating_hours": hours},
+    }
+
+
+def cycling(days) -> list:
+    st = learned()
+    st.ledger.history = days
+    return [s for s in suggest(CFG, st).suggestions if s.kind == "boiler.burner_cycling"]
+
+
+def test_a_burner_relighting_inside_calls_is_suggested_once():
+    (s,) = cycling([burner_day(30, calls=6), burner_day(24, calls=6)])
+    assert s.values["burner_starts"] == 54 and s.values["relights"] == 42
+    assert s.values["relights_per_relay_hour"] == 3.5 and s.values["mean_run_min"] == 6.7
+    assert "Inside a call it relit about 3.5 times an hour" in s.evidence
+    assert s.severity == "consider" and "\u2014" not in s.evidence + s.action + s.basis
+
+
+def test_short_calls_without_relights_are_not_cycling():
+    # 12-minute calls, two an hour, each one burn: 5 lightings per relay hour, no relight.
+    assert cycling([burner_day(28, calls=28, relay_h=5.6, hours=5.6)] * 3) == []
+
+
+def test_few_relights_mixed_days_or_too_little_relay_time_are_not_cycling():
+    assert cycling([burner_day(24, calls=6)]) == []  # 3 relights an hour, the limit itself
+    assert cycling([burner_day(60, calls=6, basis="mixed")]) == []
+    assert cycling([burner_day(30, calls=2, relay_h=3.0)]) == []
+    assert cycling([burner_day(2, calls=6)]) == []  # calls the burner never lit in
+    assert cycling([]) == []

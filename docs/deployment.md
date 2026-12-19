@@ -164,7 +164,7 @@ We recommend setting `RADIATE_TOKEN` on a standalone install. The built-in web U
 
 The token stops casual access, but the server speaks plain HTTP. Keep port 8099 on a trusted network and never expose it to the internet. Through Home Assistant ingress the sidebar panel needs no token, and the UI never asks for one.
 
-To check the server is up, request `http://HOST:8099/api/v1/health`, which returns `{"ok": true}` without a token.
+To check the server is up, request `http://HOST:8099/api/v1/health`, which needs no token. It returns `{"ok": true, "last_tick_age_s": 12.3}` while the control loop runs, and status 503 with `"ok": false` when no tick has finished for 5 minutes. You can use it as a container's liveness probe.
 
 For more than one person, or for single sign-on, turn on [user login](#user-login) instead of sharing the token.
 
@@ -279,7 +279,7 @@ Radiate has not been tested on a Raspberry Pi yet. The expected route is Docker 
 What to expect, based on the code rather than on testing:
 
 - The core is pure Python with no numpy, and the server's dependencies (aiohttp, aiomqtt, PyYAML) publish arm64 wheels, so the build needs no compiler.
-- Radiate saves its state every 5 minutes. With Elastic export on, it also writes the export queue to SQLite every minute. If you are worried about SD card wear, put the data volume on an SSD.
+- Radiate saves its state about every minute. With Elastic export on, it also writes the export queue to SQLite every minute. If you are worried about SD card wear, put the data volume on an SSD.
 - 32-bit Raspberry Pi OS has not been tried.
 
 You can also run from source on the Pi with uv, as in [From source](#from-source-with-uv). If you try either route, open an issue saying what worked and what didn't.
@@ -477,7 +477,7 @@ Beside it, `<data_dir>/audit.key` is the key the security log hashes unknown use
 
 `<data_dir>/settings.yaml` holds the settings changed in the web UI's Settings view, if any. Each value in it replaces the house file's for that key; the house file itself is never written, so it can stay read-only (a Kubernetes ConfigMap, or the file the Home Assistant App manages). The server, `radiate check-config`, `radiate schedules` and `radiate shelly` all apply it, given the same data directory, and `check-config` lists the keys it sets. If the saved settings would make the house invalid (a room was removed from the house file since, say), the server logs why, starts with the house file's values and the Settings view shows the problem. Delete the file, or choose "Use the house file for every setting", to go back to the house file. `house.data_dir` is the one key it can't set, as the file lives there. `--dry-run` still forces dry run whatever the file says. Back up both files with the database.
 
-Radiate saves engine state every 5 minutes and when it stops cleanly. The manual fire switch is not saved.
+Radiate saves engine state about every minute, and when it stops on Ctrl+C or SIGTERM, the signal Docker, Kubernetes and systemd send. It closes any open web UI connections and normally stops within a second or two. Docker's default of 10 seconds is enough. The manual fire switch is not saved.
 
 If the database is lost or unreadable, Radiate starts from its priors and learns again. It also gets a new house ID, so Elastic sees a new house.
 

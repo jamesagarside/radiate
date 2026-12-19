@@ -506,13 +506,15 @@ export function createSettings({ transport, isAuthError, onAuth, onOpenSetup, on
     const helpId = `${id}-help`;
     const errId = `${id}-err`;
     node.append(el("p", { class: "field-help", id: helpId, text: helpText(f) }));
+    const warnId = `${id}-warn`;
+    if (f.warning) node.append(el("p", { class: "st-warn", id: warnId, text: f.warning }));
     const body = el("div", { class: "st-control" });
     if (f.locked) {
       body.append(el("p", { class: "st-fixed", text: `${valueText(f, f.value)}. ${f.locked}` }));
     } else if (!f.editable) {
       body.append(el("p", { class: "st-fixed" }, el("code", { text: valueText(f, f.value) }), document.createTextNode(" Only the house file sets this.")));
     } else {
-      const c = control(f, id, `${helpId} ${errId}`, changed);
+      const c = control(f, id, f.warning ? `${helpId} ${warnId} ${errId}` : `${helpId} ${errId}`, changed);
       if (f.kind === "bool" || f.kind === "use") c.node.setAttribute("aria-labelledby", `${id}-label`);
       controls.set(f.path, c);
       body.append(c.node);

@@ -5,7 +5,7 @@ This page lists every log record and metric Radiate sends over OTLP, with their 
 The schema is defined once, in code, in `radiate.export.telemetry`. The encoder takes each metric's name, unit and instrument from it, the tests check every record the encoder emits against it, and the tables on this page are generated from it. A test fails when this page and the code disagree.
 
 <!-- generated: version -->
-Current version: **1.1**.
+Current version: **1.2**.
 <!-- end generated: version -->
 
 ## Versions and how they change
@@ -442,9 +442,12 @@ One data point a tick (a minute), at the tick's time, from the raw data series (
 | `radiate.boiler.relay.on` | gauge | `1` | none | 1 while the heating relay reads on, else 0. Raw data: `boiler.relay`. |
 | `radiate.boiler.demand` | gauge | `1` | none | 1 while Radiate asks for the heating relay to be on, else 0. Raw data: `boiler.demand`. |
 | `radiate.boiler.status` | gauge | `1` | `radiate.boiler.state` | The boiler guard's state as a state set: one point per state, 1 for the current one and 0 for the others. Raw data: `boiler.state`. |
-| `radiate.boiler.burner.on` | gauge | `1` | none | 1 while the burner fires, where the boiler reports it, else 0. Raw data: `boiler.burner`. |
+| `radiate.boiler.burner.on` | gauge | `1` | none | 1 while the burner fires for heating, where the relay measures power, else 0. Raw data: `boiler.burner`. |
 | `radiate.boiler.power` | gauge | `W` | none | Power through the heating relay, where the relay measures it. Raw data: `boiler.power`. |
 | `radiate.store.relay.on` | gauge | `1` | none | 1 while the hot-water store relay reads on, else 0. Raw data: `store.relay`. |
+| `radiate.store.burner.on` | gauge | `1` | none | 1 while the burner fires for the hot-water store, where the relay measures power, else 0. Raw data: `store.burner`. |
+| `radiate.store.power` | gauge | `W` | none | Power through the hot-water store relay, where the relay measures it. Raw data: `store.power`. |
+| `radiate.oil.level` | gauge | `L` | none | The oil tank's level, from the tank sensor's readings. Raw data: `oil.level`. |
 | `radiate.people.home` | gauge | `{person}` | none | How many of the household's people count as home. Raw data: `people.home`. |
 | `radiate.people.away` | gauge | `{person}` | none | How many of the household's people count as away. Raw data: `people.away`. |
 <!-- end generated: metrics-minute -->
@@ -477,6 +480,9 @@ When the local day closes, Radiate sends the day's summary ([spec section 5.6](s
 | `radiate.daily.relay.time` | gauge | `h` | `radiate.day.partial` | Heating relay hours in the day. |
 | `radiate.daily.starts` | gauge | `{start}` | `radiate.day.partial` | Heating relay starts in the day. |
 | `radiate.daily.starts_peak_hour` | gauge | `{start}` | `radiate.day.partial` | The most relay starts in any hour of the day. |
+| `radiate.daily.burner.starts` | gauge | `{start}` | `radiate.day.partial` | Times the burner lit in the day, for heating or hot water. Sent only with metering. |
+| `radiate.daily.burner.starts_peak_hour` | gauge | `{start}` | `radiate.day.partial` | The most times the burner lit in any hour of the day. Sent only with metering. |
+| `radiate.daily.relay.unread_time` | gauge | `s` | `radiate.day.partial` | Time in the day the boiler relay could not be read, so its burner time is not counted. |
 | `radiate.daily.burns` | gauge | `{burn}` | `radiate.day.partial` | Burns completed in the day. |
 | `radiate.daily.burn.mean_duration` | gauge | `min` | `radiate.day.partial` | The mean burn length. Not sent for a day without a burn. |
 | `radiate.daily.oil.consumed` | gauge | `L` | `radiate.day.partial` | Oil burned in the day. Sent only with a nozzle rating. |
@@ -517,6 +523,10 @@ Elastic's managed OTLP endpoint writes metrics to a time series data stream (TSD
 - **Room names are attributes.** Renaming a room in the house file starts a new series for it; its ID stays the same.
 
 ## Changes
+
+### 1.2
+
+Added: `radiate.store.burner.on`, `radiate.store.power` and `radiate.oil.level` every minute, and `radiate.daily.burner.starts`, `radiate.daily.burner.starts_peak_hour` and `radiate.daily.relay.unread_time` for each closed day. `radiate.boiler.burner.on` is now also sent from a Shelly's power metering; before, only the simulator had it.
 
 ### 1.0
 
