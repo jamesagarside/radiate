@@ -38,13 +38,16 @@ body[data-auth="needed"] .oil-view { display: none; }
 .oil-bar [data-kind="unexplained"], .oil-key[data-kind="unexplained"] { background: var(--wa-color-warning-border-normal); }
 .wa-dark .oil-bar [data-kind="unexplained"], .wa-dark .oil-key[data-kind="unexplained"] { background: var(--wa-color-warning-border-loud); }
 
+/* An appliance can have any name, so a long word in one breaks and the page never scrolls
+   sideways. The table's first column is wide enough for everyday words to stay whole. */
+#oil .view-head, .oil-notes, .oil-use, .oil-basis, .oil-uses-card .help-line, .oil-switch { overflow-wrap: anywhere; }
 .oil-table { width: 100%; margin: 0; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .oil-table th, .oil-table td { padding: var(--wa-space-xs) 0 var(--wa-space-xs) var(--wa-space-s); text-align: end; vertical-align: top; border-block-end: var(--wa-border-width-s) solid var(--wa-color-surface-border); background: none; }
-.oil-table th:first-child { padding-inline-start: 0; text-align: start; font-weight: inherit; }
+.oil-table th:first-child { padding-inline-start: 0; text-align: start; font-weight: inherit; min-width: 5.25rem; }
 .oil-table thead th { font-size: var(--wa-font-size-xs); font-weight: var(--wa-font-weight-semibold); color: var(--wa-color-text-quiet); vertical-align: bottom; white-space: nowrap; }
 .oil-table td { white-space: nowrap; }
 @media (min-width: 40.01rem) { .oil-table thead th + th { min-width: 5.5rem; } }
-.oil-name { display: flex; align-items: center; gap: var(--wa-space-2xs); font-weight: var(--wa-font-weight-semibold); overflow-wrap: break-word; }
+.oil-name { display: flex; align-items: center; gap: var(--wa-space-2xs); font-weight: var(--wa-font-weight-semibold); overflow-wrap: anywhere; }
 .oil-basis { display: block; font-size: var(--wa-font-size-xs); font-weight: var(--wa-font-weight-normal); color: var(--wa-color-text-quiet); }
 .oil-litres { display: block; font-weight: var(--wa-font-weight-bold); }
 .oil-cost { display: block; font-size: var(--wa-font-size-s); }

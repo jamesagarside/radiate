@@ -196,6 +196,8 @@ wa-radio-group::part(form-control-input) { flex-wrap: nowrap; }
   border: var(--wa-border-width-s) solid var(--wa-color-warning-border-quiet);
   transition: transform 160ms var(--radiate-ease-out), background-color 150ms ease;
 }
+/* An alert or a toast can name an appliance, and that name can be one long word. */
+.need-chip strong:only-child, wa-toast { overflow-wrap: anywhere; }
 .need-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .need-chip:active { transform: scale(0.97); }
 .need-chip:focus-visible { outline: var(--wa-focus-ring); outline-offset: var(--wa-focus-ring-offset); }
