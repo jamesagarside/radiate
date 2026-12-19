@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import replace
 
 import pytest
@@ -11,6 +12,7 @@ from test_outdoor_api import H, Wall, codes, make
 
 from radiate.config import ConfigError, parse_site
 from radiate.core.tank import Jump, Tank, TankDay
+from radiate.core.tank_last import LastGood
 from radiate.core.types import TankConfig
 from radiate.server.app import create_app
 from radiate.server.bridge import DemoSession, RequestError, handle
@@ -418,3 +420,47 @@ async def test_a_fault_changes_nothing_radiate_does(monkeypatch):
             b.valves,
         )
     assert list(oil(faulty)) == ["oil.fault", "oil.low"]
+
+
+@pytest.mark.parametrize("at", [float("-inf"), float("inf"), float("nan")])
+async def test_last_figures_without_a_real_time_are_left_out(at, tmp_path, monkeypatch):
+    wall, path = Wall(), tmp_path / "radiate.db"
+    rt = await tank_with(120, path, wall)
+    kept = rt.store.get("oil_tank_last")[0]
+    rt.store.put("oil_tank_last", {"last": {**kept["last"], "at": at}})
+    monkeypatch.setattr(Tank, "alerts", broken)
+    again = make(store=Store(path), wall=wall)
+    again.restore()
+    assert again.tank_last is None
+    await again.step()
+    assert list(oil(again)) == ["oil.fault"]
+
+
+@pytest.mark.parametrize("what", ["view_at", "alerts_at"])
+async def test_last_figures_that_fail_as_well_do_not_stop_a_tick(what, monkeypatch, caplog):
+    rt = await tank_with(120)
+    monkeypatch.setattr(Tank, "alerts", broken)
+    monkeypatch.setattr(LastGood, what, broken)
+    for _ in range(3):
+        rt.wall.t += 60
+        before = rt.last_actions
+        await rt.step()
+        assert rt.last_actions is not before
+        assert rt.describe()["oil_tank"]["fault"]
+    assert "oil.fault" in oil(rt)
+    assert caplog.text.count("last good figures can't be used") == 1
+
+
+async def test_a_save_with_100_000_days_restores_and_ticks_quickly(tmp_path):
+    wall, path = Wall(), tmp_path / "radiate.db"
+    rt = await tank_with(120, path, wall)
+    dump = rt.tank.dump()
+    days = [[i - 100_000, 500.0, 1.2, True, False, False] for i in range(100_000)] + dump["days"]
+    rt.store.put("oil_tank", {**dump, "days": days})
+    began = time.perf_counter()
+    again = make(store=Store(path), wall=wall)
+    again.restore()
+    again.cfg = rt.cfg
+    await again.step()
+    assert time.perf_counter() - began < 5
+    assert len(again.tank.days) == 120 and "oil.low" in oil(again)

@@ -447,7 +447,9 @@ def test_use_that_falls_is_still_learned_from_a_sender_without_flicker():
 def test_a_one_off_step_is_not_a_change_of_rate(litres, at, seed):
     run = simulate(40, added=(at, litres), cfg=COOKER, seed=seed)
     for c in run.values():
-        assert "oil.other_use_up" not in c.alerts and "oil.low" not in c.alerts
+        assert "oil.other_use_up" not in c.alerts
+        # It may be a leak until the next days tell.
+        assert "oil.low" not in c.alerts or c.use["step_pending"]
     for d in range(22, 41):  # the level itself is a day's mean
         c = run[d]
         assert c.view["days_left"] == pytest.approx(left(c, 7.6), rel=0.16), d
@@ -500,3 +502,22 @@ def test_a_rise_in_other_use_has_to_last_two_days():
     assert codes(FIRST + 1, up=False) == []
     assert codes(FIRST + 2) == []
     assert codes(FIRST + 3) == ["oil.other_use_up"]
+
+
+@pytest.mark.parametrize(("noise", "seed"), [(0.02, 5), (0.05, 1), (0.05, 37)])
+def test_slow_use_with_a_quiet_sender_is_always_worked_out(noise, seed):
+    """On some closes the rate since a change came out the same as the usual one."""
+    run = simulate(90, 2.0, boiler=1.0, seed=seed, noise=noise, cfg=COOKER)
+    assert run[90].use["low"] <= 2.0 <= run[90].use["high"]
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_a_leak_that_may_be_a_one_off_still_warns_of_low_oil(seed):
+    """30 L a day from day 20, with 8 days of oil left at that rate."""
+    run = simulate(26, lambda d: 7.6 + 30 * (d >= 20), start=452, seed=seed, cfg=COOKER)
+    for d in range(21, 27):
+        low = run[d].view["days_left_low"]
+        assert ("oil.low" in run[d].alerts) or low >= 21, (d, low)
+    pending = [d for d in range(21, 27) if run[d].use["step_pending"]]
+    assert pending and "oil.low" in run[pending[-1]].alerts
+    assert str(run[pending[-1]].view["days_left_low"]) in run[pending[-1]].alerts["oil.low"]

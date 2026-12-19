@@ -11,6 +11,7 @@ Pure: the caller passes wall-clock seconds. It does little on purpose, as it run
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -56,6 +57,8 @@ class LastGood:
         try:
             alerts = [Reason(str(c), str(m), None, dict(v)) for c, m, v in data["alerts"]]
             last = cls(float(data["at"]), dict(data["view"]), alerts, dict(data["tank"]))
+            if not math.isfinite(last.at):
+                return None
             last.alerts_at(last.at)
             fault_alert(last, recorded=True)
         except (TypeError, ValueError, LookupError, OverflowError):

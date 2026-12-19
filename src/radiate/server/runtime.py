@@ -609,9 +609,9 @@ class Runtime:
                 view = self._tank_view(self.tank, self.state.ledger.history)
             except Exception as err:
                 self._tank_failed("figures", err)
-        if view is None and self.tank_last is not None:
-            view = self.tank_last.view_at(self.wall())
-        elif view is None:
+        if view is None:
+            view = self._from_last_good(lambda last: last.view_at(self.wall()))
+        if view is None:
             view = self._tank_view(Tank(), [])
         view["fault"] = bool(self._tank_faults)
         view["stale"] = view["stale"] or "reading" in self._tank_faults
@@ -638,18 +638,31 @@ class Runtime:
             good = LastGood(now, view, list(alerts), self.tank.dump())
         except Exception as err:
             self._tank_failed("figures", err)
-            alerts = self.tank_last.alerts_at(now) if self.tank_last is not None else []
+            alerts = self._from_last_good(lambda last: last.alerts_at(now)) or []
         else:
             self._tank_worked("figures")
             self.tank_last = good if self.tank.level is not None else None
         if self._tank_faults and (self.tank_last is not None or self.tank.readings):
             recorded = set(self._tank_faults) != {"day"}
-            alerts = [fault_alert(self.tank_last, recorded), *alerts]
+            fault = self._from_last_good(lambda last: fault_alert(last, recorded))
+            alerts = [fault or fault_alert(None, recorded), *alerts]
         codes = {a.code for a in alerts}
         if codes != self._tank_codes:  # so a restart has the alerts that are up
             self._tank_codes = codes
             self._keep("oil tank", self._save_tank)
         return alerts
+
+    def _from_last_good[T](self, read: Callable[[LastGood], T]) -> T | None:
+        """Something from the figures that last worked. If they fail as well they are
+        dropped, as nothing about the tank may stop a tick."""
+        if self.tank_last is None:
+            return None
+        try:
+            return read(self.tank_last)
+        except Exception as err:
+            LOG.error("oil tank: the last good figures can't be used", exc_info=err)
+            self.tank_last = None
+            return None
 
     def _close_tank_day(self, summary: dict, wall: float) -> None:
         """Record a closed day's tank level. Never stops the tick."""

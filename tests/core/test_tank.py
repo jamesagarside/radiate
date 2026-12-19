@@ -9,12 +9,16 @@ import time
 import pytest
 
 from radiate.core.tank import (
+    DAYS_KEPT,
     FIT_MIN_DAYS,
     JUMP_HOLD_S,
+    MIN_READINGS,
+    READINGS_MAX,
     STALE_S,
     WINDOW_S,
     Tank,
     TankDay,
+    Use,
     limits,
     recent_firing_hours,
 )
@@ -614,3 +618,48 @@ def test_a_day_label_far_out_of_place_does_not_hold_up_the_figures(at):
     began = time.perf_counter()
     tank.view(0.0, [], 1.64, str)
     assert time.perf_counter() - began < 1
+
+
+def test_a_change_of_rate_by_nothing_is_not_the_boilers():
+    tank = Tank(days=[TankDay(i, 1000 - 2 * i, 1.0, True) for i in range(30)])
+    use = Use("measured", 2.0, 1.8, 2.2, 28, 56.0, 1, 29, trend="up", usual=2.0)
+    assert tank._boiler_explains(use, 1.64) is None
+
+
+def test_a_fast_sender_does_not_pile_up_readings():
+    """Every 15 seconds for 30 hours, falling by 48 L a day, then a delivery."""
+    tank, n = Tank(), 30 * 240
+    for i in range(n):
+        at = i * 15.0
+        assert tank.report(1000 - at / 1800 + (900 if i % 97 == 0 and i else 0), at, at, "s")
+        assert len(tank.readings) <= READINGS_MAX
+    now = (n - 1) * 15.0
+    assert tank.readings[-1][0] == now
+    assert tank.readings[0][0] <= now - WINDOW_S + 600  # the window is still covered
+    assert tank._covered(now) > 23.5 * 3600
+    assert tank.level == pytest.approx(1000 - (now - WINDOW_S / 2) / 1800, abs=2)
+    assert not tank.refills and not tank.drops
+    for i in range(1, 4 * 240):
+        tank.report(1900.0, now + i * 15.0, now + i * 15.0, "s")
+    assert [r.after for r in tank.refills] == [1900]
+
+
+def test_a_save_with_far_too_much_in_it_is_trimmed():
+    saved = {
+        **Tank().dump(),
+        "first_at": 0.0,
+        "level": 500.0,
+        "level_at": 1e5 * 86400,
+        "readings": [[i * 864.0 * 100, 500.0] for i in range(100_001)],
+        "days": [[i, 1000 - i % 100, 1.0, True, False, False] for i in range(100_000)],
+        "steps": [22.0] * 100_000,
+        "refills": [[float(i), 1.0, 900.0, i, True] for i in range(100_000)],
+        "drops": [[float(i), 900.0, 1.0, i, True] for i in range(100_000)],
+    }
+    tank = Tank.restore(saved)
+    assert [d.day for d in tank.days] == list(range(100_000 - DAYS_KEPT, 100_000))
+    assert tank.readings[-1][0] == 1e5 * 86400 and len(tank.readings) <= MIN_READINGS
+    assert len(tank.steps) == 50 and len(tank.refills) == len(tank.drops) == 10
+    assert tank.refills[-1].at == 99_999
+    dense = [[1e6 + i, 500.0] for i in range(50_000)]
+    assert len(Tank.restore({**saved, "readings": dense}).readings) <= READINGS_MAX

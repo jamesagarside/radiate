@@ -113,6 +113,7 @@ LOW_CLEAR_DAYS = 24
 DROP_ALERT_S = 3 * 24 * 3600
 DAYS_LEFT_MAX = 3 * 365  # a high figure beyond this says nothing
 DAYS_KEPT = 120
+READINGS_MAX = 1000  # in the window: a fast sender's are thinned out evenly
 EPOCH_DAY = 719_163  # 1 January 1970 as a day label (`date.toordinal`)
 DUMP_VERSION = 2
 JUMPS_KEPT = 10
@@ -338,6 +339,14 @@ class Tank:
         cutoff = now - WINDOW_S
         inside = sum(1 for at, _ in self.readings if at >= cutoff)
         self.readings = self.readings[-max(inside + 1, MIN_READINGS) :]
+        if len(self.readings) > READINGS_MAX:
+            # Evenly, so the level and the time covered stay as they were.
+            apart = 2 * WINDOW_S / READINGS_MAX
+            kept = self.readings[:1]
+            for r in self.readings[1:-MIN_READINGS]:
+                if r[0] - kept[-1][0] >= apart:
+                    kept.append(r)
+            self.readings = (kept + self.readings[-MIN_READINGS:])[-READINGS_MAX:]
 
     def _set_level(self, now: float, lim: Limits) -> None:
         level = _time_weighted(self.readings, now, lim.noise)
@@ -718,6 +727,8 @@ class Tank:
         """Whether the boiler's own use accounts for most of a change in `use`."""
         if use.trend is None or use.rate is None or use.usual is None or not lph:
             return None
+        if use.rate == use.usual:  # the rate since a change can come out the same
+            return None
         lately = self._hours(use.last_day - RECENT_DAYS, use.last_day)
         before = self._hours(use.last_day - MEASURE_DAYS, use.last_day)
         if min(len(lately), len(before)) < MISMATCH_DAYS:
@@ -1026,10 +1037,10 @@ class Tank:
                 first_at=_num(data.get("first_at")),
                 level=_num(data.get("level")),
                 level_at=_num(data.get("level_at")),
-                steps=[_num(s, 0.0) for s in data.get("steps") or []],
-                days=[days[d] for d in sorted(days)],
-                refills=_jumps(data.get("refills")),
-                drops=_jumps(data.get("drops")),
+                steps=[_num(s, 0.0) for s in (data.get("steps") or [])[-STEPS_KEPT:]],
+                days=[days[d] for d in sorted(days)[-DAYS_KEPT:]],
+                refills=_jumps(data.get("refills"))[-JUMPS_KEPT:],
+                drops=_jumps(data.get("drops"))[-JUMPS_KEPT:],
                 jumped=bool(data.get("refilled")),
                 low=bool(data.get("low")),
                 rise=tuple(_num(v, 0.0) for v in data["rise"]) if data.get("rise") else None,
@@ -1046,6 +1057,8 @@ class Tank:
             return cls()
         if tank.level is not None and not 0 <= tank.level <= MAX_LITRES:
             return cls()
+        if tank.readings:
+            tank._prune(tank.readings[-1][0])
         if any(d.whole and d.firing_h is None for d in tank.days):
             return cls()
         if tank.rise is not None and len(tank.rise) != 2:
@@ -1358,8 +1371,9 @@ def _mismatch_text(view: dict[str, Any]) -> str | None:
 
 def is_low(view: dict[str, Any], was: bool) -> tuple[bool, int | None]:
     """Whether the oil is running low, and the days left that says so."""
+    # While a step is pending the low figure counts it as a new rate: it may be a leak.
     left, pending = view["days_left_low"], view["measured_use"]["step_pending"]
-    if left is None or pending:  # the low figure counts what may be a one-off
+    if left is None:
         left = view["days_left"]
     if left is not None:
         return left < (LOW_CLEAR_DAYS if was else LOW_DAYS) or (was and pending), left
