@@ -890,7 +890,7 @@
             <section class="g-sec" id="g-oil" aria-labelledby="g-oil-h">
               <h3 class="wa-heading-l g-h" id="g-oil-h" tabindex="-1">Oil</h3>
               <p>The Oil page shows what's in the tank, about how long it will last and what uses it. It appears once Home Assistant sends Radiate the tank's level, or you name something else on the tank in <a href="#settings/tank">Settings</a>.</p>
-              <p>Two things are measured. The tank sensor gives the level, and the fall of the level over days gives the litres a day. The boiler's litres are an estimate: the time its burner was lit, times the nozzle rating, for heating and hot water together. What the tank loses beyond that is the range cooker, or whatever else you named.</p>
+              <p>Two things are measured. The tank sensor gives the level, and the fall of the level over days gives the litres a day. The boiler's litres are an estimate: the time its burner was lit, times the nozzle rating, for heating and hot water together. The range cooker's litres, or those of whatever else you named, are worked out from the tank's fall, less the boiler's use.</p>
               <dl class="g-terms g-words">
                 <div><dt>Days left</dt><dd>The oil above the reserve divided by the litres a day, with a range. Colder weather uses more, so read it as days at the present rate.</dd></div>
                 <div><dt>At most</dt><dd>In the first days there is no rate yet, only a limit on how long the oil could last.</dd></div>

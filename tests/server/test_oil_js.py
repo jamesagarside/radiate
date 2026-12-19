@@ -168,6 +168,8 @@ def test_every_line_of_the_table_says_what_it_covers_and_how_it_is_known(shown):
             assert row["basis"], (name, row["name"])
         if table["rows"]:
             assert table["rows"][0]["basis"] == "Heating and hot water. Estimate, from burner time"
+        # The boiler's estimate is in an appliance's figure, so it isn't a measurement.
+        assert not any("Measured" in r["basis"] for r in table["rows"] if r["kind"] == "appliance")
 
 
 def test_unexplained_oil_gets_its_own_line(shown):
@@ -201,6 +203,12 @@ def test_without_burner_metering_only_the_whole_tank_is_shown(shown):
     assert found["burner"]["burner"]["label"] == "Heating relay on today"
     assert found["burner"]["oil"]["sub"].endswith("Estimate from relay time, so at most")
     assert "Heating only" in found["burner"]["burner"]["sub"]
+
+
+def test_an_appliances_use_is_worked_out_not_measured(shown):
+    cooker = shown["measured"]["table"]["rows"][1]
+    assert cooker["name"] == "Range cooker"
+    assert cooker["basis"] == "Worked out from the tank's fall, less the boiler's use"
 
 
 def test_a_month_with_unmetered_days_still_adds_up(shown):

@@ -170,7 +170,7 @@ export function offText(a, t, oil) {
 // ---------- what uses the oil ----------
 
 const BASIS = {
-  measured: "Measured: what the tank loses beyond the boiler's use",
+  measured: "Worked out from the tank's fall, less the boiler's use",
   learned: "Estimate, from what the tank showed before",
   rated: "Estimate, from its rated use",
 };
