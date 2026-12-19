@@ -1,6 +1,7 @@
 """GET /api/v1/ha/dashboard: the Home Assistant dashboard from the running house, and
 the words the Settings view shows with it (web/src/homeassistant.js, under Node)."""
 
+import dataclasses
 import json
 import re
 import shutil
@@ -11,11 +12,12 @@ import pytest
 import yaml
 from aiohttp.test_utils import TestClient, TestServer
 
-from radiate.export.dashboard import build_dashboard
+from radiate.core.types import Appliance, TankConfig
+from radiate.export.dashboard import OilParts, build_dashboard
 from radiate.server import bridge
 from radiate.server.app import create_app
 from radiate.server.demo import DemoDriver, demo_runtime
-from radiate.server.ha import INTEGRATION_QUIET_S
+from radiate.server.ha import INTEGRATION_QUIET_S, oil_parts
 from radiate.server.runtime import Runtime
 from radiate.sim.reference import house_config
 
@@ -39,7 +41,7 @@ async def test_dashboard_is_the_house_files_as_yaml(client):
     assert r.status == 200
     view = await r.json()
     site = client.rt.setup.site
-    assert yaml.safe_load(view["yaml"]) == build_dashboard(site)
+    assert yaml.safe_load(view["yaml"]) == build_dashboard(site, oil=oil_parts(client.rt, site))
     assert view["title"] == "Heating" and view["hours"] == 24 and view["radiate"] is True
     assert view["rooms"] == len(site.house.rooms)
     assert view["integration"] == {"reported_at": None, "reporting": False}
@@ -96,10 +98,33 @@ def test_the_browser_demo_answers_the_same():
     rt = demo_runtime()
     view = bridge.handle(rt, "GET", "ha/dashboard?hours=48")
     assert view["hours"] == 48
-    assert yaml.safe_load(view["yaml"]) == build_dashboard(rt.setup.site, hours=48)
+    assert yaml.safe_load(view["yaml"]) == build_dashboard(
+        rt.setup.site, hours=48, oil=oil_parts(rt, rt.setup.site)
+    )
     with pytest.raises(bridge.RequestError) as err:
         bridge.handle(rt, "GET", "ha/dashboard?hours=0")
     assert err.value.status == 400
+
+
+def test_the_oil_parts_are_what_the_server_has_seen():
+    rt = demo_runtime()
+    assert oil_parts(rt, rt.setup.site) == OilParts(tank=True, priced=True, metered=True)
+    # A house file that says nothing about a tank, until Home Assistant sends a level.
+    house = dataclasses.replace(rt.cfg, tank=TankConfig())
+    site = dataclasses.replace(rt.setup.site, house=house)
+    rt.cfg = house
+    assert oil_parts(rt, site) == OilParts(tank=True, priced=False, metered=True)
+    rt.tank.first_at = None
+    assert oil_parts(rt, site).tank is False
+
+
+def test_a_tank_saved_in_settings_is_on_the_dashboard():
+    rt = demo_runtime()
+    oven = Appliance("oven", "Outdoor oven", rated_lpd=2.0)
+    rt.cfg = dataclasses.replace(rt.cfg, tank=TankConfig(1000, appliances=(oven,)))
+    view = bridge.handle(rt, "GET", "ha/dashboard")
+    assert "switch.radiate_outdoor_oven" in view["yaml"]
+    assert "range_cooker" not in view["yaml"]
 
 
 # The Settings view's words ------------------------------------------------------------

@@ -523,7 +523,7 @@ export function createHouse({ modelEl, statusEl, planEl, transport, onSelect, on
       ? tile("fire", "Boiler", "Not linked", "Radiate can't switch it until the relay is set up.", "neutral", "text")
       : lost
         ? tile("fire", "Boiler", "Not reachable", "Radiate can't see or switch the boiler right now.", "warning", "text")
-        : tile("fire", "Boiler", { idle: "Idle", lead: "Opening valves", firing: "Firing", rest: "Resting" }[b.state] ?? "–", b.state === "firing" ? `${Math.round(b.burn_elapsed_s / 60)} min so far` : `${plural(b.starts_last_hour, "start", "starts")} in the last hour`, b.state === "firing" ? "brand" : "neutral", "text");
+        : tile("fire", "Boiler", { idle: "Idle", lead: "Opening valves", firing: "Firing", rest: "Resting" }[b.state] ?? "–", b.state === "firing" ? `${Math.round(b.burn_elapsed_s / 60)} min so far` : `${plural(b.starts_last_hour, "relay start", "relay starts")} in the last hour`, b.state === "firing" ? "brand" : "neutral", "text");
     const control = tel.dry_run
       ? tile("eye", "Dry run", String(tel.intended_writes ?? 0), "valve and boiler changes held back", "warning")
       : tile("sliders", "Mode", { auto: "Auto", frost: "Frost", off: "Off" }[state.mode] ?? state.mode, state.settings?.demand_mode ? `${cap(state.settings.demand_mode)} demand` : "", "neutral", "text");

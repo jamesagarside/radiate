@@ -8,10 +8,13 @@ import yaml
 from radiate.cli import main
 from radiate.config import RoomDevices, load_site
 from radiate.config.household import Household, Person, Routine
-from radiate.core.types import RoomConfig, RoomRole
+from radiate.core.types import Appliance, RoomConfig, RoomRole, TankConfig
 from radiate.export.dashboard import (
+    APPLIANCE_NAMES,
     AWAY_NAME,
     RADIATE_NAMES,
+    OilParts,
+    appliance_entity,
     away_entity,
     build_dashboard,
     dashboard_yaml,
@@ -269,6 +272,100 @@ def test_oil_and_heat_today_need_a_nozzle_rating():
         assert ("sensor.radiate_oil_used_today" in use) is present
 
 
+COOKER = Appliance("range_cooker", "Range cooker", room="kitchen", rated_lpd=5.6)
+
+
+def _with_tank(tank):
+    site = load_site(REFERENCE, env=ENV)
+    boiler = dataclasses.replace(site.house.boiler, nozzle_lph=1.6)
+    house = dataclasses.replace(site.house, tank=tank, boiler=boiler)
+    return dataclasses.replace(site, house=house)
+
+
+def _tank_cards(site, oil=None):
+    views = build_dashboard(site, oil=oil)["views"]
+    return _room(views[ROOMS]["sections"], "Oil tank")["cards"]
+
+
+def test_no_oil_tank_section_without_a_tank():
+    site = load_site(REFERENCE, env=ENV)
+    assert site.house.tank == TankConfig()
+    assert "Oil tank" not in json.dumps(build_dashboard(site))
+    # The server has had a level that the house file says nothing about.
+    assert "Oil tank" in json.dumps(build_dashboard(site, oil=OilParts(tank=True)))
+    assert "Oil tank" not in json.dumps(
+        build_dashboard(site, radiate=False, oil=OilParts(tank=True))
+    )
+
+
+def test_oil_tank_section_shows_the_level_days_use_costs_and_refill():
+    site = _with_tank(TankConfig(2000, 100, appliances=(COOKER,), price_per_litre=0.98))
+    cards = _tank_cards(site)
+    tiles = {c["entity"]: c["name"] for c in cards if c["type"] == "tile"}
+    assert tiles == {
+        "binary_sensor.radiate_oil_tank_reading_stale": "Oil level is old, so these are estimates",
+        "sensor.radiate_oil_left": "Oil left (measured)",
+        "sensor.radiate_days_of_oil_left": "Days left (estimate)",
+        "sensor.radiate_days_of_oil_left_low_estimate": "Days left, at least",
+        "sensor.radiate_days_of_oil_left_high_estimate": "Days left, at most",
+        "sensor.radiate_oil_used_per_day_measured": "Whole tank, a day (measured)",
+        "sensor.radiate_boiler_oil_per_day_estimate": (
+            "Boiler, a day: heating and hot water (estimate)"
+        ),
+        "sensor.radiate_range_cooker_oil_per_day_estimate": "Range cooker, a day (estimate)",
+        "sensor.radiate_boiler_cost_today_estimate": "Boiler today (estimate)",
+        "sensor.radiate_range_cooker_cost_today_estimate": "Range cooker today (estimate)",
+        "sensor.radiate_oil_cost_today_estimate": "Whole tank today (estimate)",
+        "sensor.radiate_boiler_cost_this_month_estimate": "Boiler this month (estimate)",
+        "sensor.radiate_range_cooker_cost_this_month_estimate": (
+            "Range cooker this month (estimate)"
+        ),
+        "sensor.radiate_oil_cost_this_month_estimate": "Whole tank this month (estimate)",
+        "switch.radiate_range_cooker": "Range cooker in use",
+        "sensor.radiate_days_of_oil_left_boiler_only_estimate": (
+            "Days left, boiler only (estimate)"
+        ),
+        "sensor.radiate_last_oil_refill": "Last refill",
+    }
+    (history,) = [c for c in cards if c["type"] == "history-graph"]
+    assert history["entities"][0]["entity"] == "sensor.radiate_oil_left"
+    stale = next(c for c in cards if c.get("entity", "").startswith("binary_sensor."))
+    assert stale["visibility"][0]["state"] == "on"  # only while the reading is old
+
+
+def test_oil_tank_section_leaves_out_what_the_integration_does_not_have():
+    tiles = list(_entities(_tank_cards(_with_tank(TankConfig(2000)))))
+    assert not any("cost" in e or "range_cooker" in e or "boiler_only" in e for e in tiles)
+    assert "sensor.radiate_other_oil_per_day_estimate" in tiles
+    named = list(_entities(_tank_cards(_with_tank(TankConfig(2000, appliances=(COOKER,))))))
+    assert "sensor.radiate_other_oil_per_day_estimate" not in named
+
+
+def test_analysis_shows_the_tank_level_by_day():
+    views = build_dashboard(_with_tank(TankConfig(2000)))["views"]
+    (_, graph) = _room(views[ANALYSIS]["sections"], "Oil tank")["cards"]
+    assert graph["entities"][0]["entity"] == "sensor.radiate_oil_left"
+    assert graph["stat_types"] == ["mean"] and graph["energy_date_selection"] is True
+
+
+def test_boiler_tiles_say_what_they_cover():
+    site = _with_tank(TankConfig())
+    for metered in (False, True):
+        views = build_dashboard(site, oil=OilParts(metered=metered))["views"]
+        cards = _room(views[ROOMS]["sections"], "Boiler")["cards"]
+        names = {c["entity"]: c["name"] for c in cards if c["type"] == "tile"}
+        assert names["sensor.radiate_burner_hours_today"] == "Burner today, heating"
+        assert names["sensor.radiate_starts_today"] == "Relay starts today, heating"
+        assert names["sensor.radiate_oil_used_today"] == "Heating oil today (estimate)"
+        assert ("sensor.radiate_burner_starts_today_measured" in names) is metered
+        assert ("sensor.radiate_total_oil_used_today_estimate" in names) is metered
+
+
+def test_appliance_entities_take_its_name():
+    stove = Appliance("stove", "Garden room stove")
+    assert appliance_entity("switch", "appliance", stove) == "switch.radiate_garden_room_stove"
+
+
 def test_radiate_entity_ids_match_the_integration_naming():
     # The IDs tests/ha sees from the real integration.
     site = load_site(REFERENCE, env=ENV)
@@ -289,15 +386,17 @@ def test_radiate_entity_ids_match_the_integration_naming():
 
 def test_radiate_names_match_the_integration_strings():
     entity = json.loads(STRINGS.read_text())["entity"]
-    for (platform, key), name in RADIATE_NAMES.items():
+    for (platform, key), name in {**RADIATE_NAMES, **APPLIANCE_NAMES}.items():
         assert entity[platform][key]["name"] == name, (platform, key)
 
 
 def test_every_radiate_house_entity_on_the_dashboard_is_named():
     # House entities come from RADIATE_NAMES, so the check above covers their names.
-    site = load_site(REFERENCE, env=ENV)
+    site = _with_tank(TankConfig(2000, appliances=(COOKER,), price_per_litre=0.98))
     named = {radiate_entity(platform, key) for platform, key in RADIATE_NAMES}
-    shown = {e for e in _entities(build_dashboard(site)) if e.split(".")[1].startswith("radiate_")}
+    named |= {appliance_entity(platform, key, COOKER) for platform, key in APPLIANCE_NAMES}
+    cards = build_dashboard(site, oil=OilParts(tank=True, priced=True, metered=True))
+    shown = {e for e in _entities(cards) if e.split(".")[1].startswith("radiate_")}
     assert shown and shown <= named
     assert {
         "select.radiate_heating_mode",
@@ -437,8 +536,8 @@ def test_analysis_view_follows_one_date_picker():
     assert names == ["Lowest", "Average", "Highest", "Peak humidity", "Average humidity"]
     boiler = _room(sections, "Boiler")["cards"]
     assert [(c["name"], c["stat_type"]) for c in boiler if c["type"] == "statistic"] == [
-        ("Burner hours", "change"),
-        ("Starts", "change"),
+        ("Burner hours, heating", "change"),
+        ("Relay starts, heating", "change"),
     ]
     (by_day,) = [c for c in boiler if c["type"] == "statistics-graph"]
     assert by_day["stat_types"] == ["change"] and by_day["period"] == "day"

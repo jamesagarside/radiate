@@ -8,7 +8,7 @@
 import { html, nothing, render as draw } from "lit";
 import { classMap } from "lit/directives/class-map.js";
 import {
-  boilerOnly, chartSvg, headline, houseLine, inSentence, levelText, litres, money, notes, offered, pointText,
+  boilerOnly, chartSvg, headline, houseLine, inSentence, levelText, litres, money, notes, offered, offText, pointText,
   points, refillRows, dayDate, shares, tableNotes, tableRows, trendText, useRows, useText, whole, NONE,
 } from "./oil-words.js";
 
@@ -94,7 +94,7 @@ export function createOil({ transport, isAuthError, onAuth, pendingValue, change
       ${table.rows.length || table.total ? html`
         <table class="oil-table">
           <caption class="wa-visually-hidden">Oil used by each thing on the tank, in litres${oil?.price ? " with its cost" : ""}</caption>
-          <thead><tr><th scope="col"><span class="wa-visually-hidden">What uses it</span></th><th scope="col">A day</th><th scope="col">Today so far</th><th scope="col">This month</th></tr></thead>
+          <thead><tr><th scope="col"><span class="wa-visually-hidden">What uses it</span></th><th scope="col">A day</th><th scope="col">Today</th><th scope="col">This month</th></tr></thead>
           <tbody>${table.rows.map((r) => row(r, currency))}</tbody>
           ${table.total ? html`<tfoot>${row(table.total, currency)}</tfoot>` : nothing}
         </table>` : nothing}
@@ -108,11 +108,8 @@ export function createOil({ transport, isAuthError, onAuth, pendingValue, change
     const p = pendingFor(a.id);
     const on = p.shown(a.on);
     const why = lockText("household");
-    const only = on && oil.appliances.length === 1 ? t.days_left_boiler_only : null;
+    const left = p.busy ? "" : offText(a, t, oil);
     const name = inSentence(a.name);
-    let left = "";
-    if (on && only != null) left = `With it off: about ${whole(only)} days of oil left.`;
-    else if (!on && !p.busy && a.on === false && t.days_left != null && oil.appliances.every((x) => !x.on)) left = `Days left count the boiler only: about ${whole(t.days_left)}.`;
     const hint = `oil-hint-${a.id}`;
     return html`
       <div class="oil-switch">

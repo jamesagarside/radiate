@@ -102,16 +102,18 @@ def test_the_headline_for_a_house_with_figures(bodies, tmp_path):
     total = bodies["ready"]["totals"]["litres_saved"]
     assert total == pytest.approx(0.01 * (18 * 20 - 10))
     assert out["headline"] == (
-        "About 3.5 litres of oil saved since 1 November, with rooms in use warm 98% of the time."
+        "About 3.5 litres of heating oil saved since 1 November, "
+        "with rooms in use warm 98% of the time."
     )
     assert out["house"] == out["headline"]
     assert out["basis"] == (
-        "Litres are an upper bound until the burner itself is measured. "
+        "Litres are estimates for heating only, without hot water. "
+        "They are an upper bound until the burner itself is measured. "
         "Outdoor temperature from the simulation."
     )
     assert [s[0] for s in out["stats"]] == [
-        "Oil saved",
-        "Oil used",
+        "Heating oil saved",
+        "Heating oil used",
         "Rooms in use warm",
         "Days counted",
     ]
@@ -120,14 +122,16 @@ def test_the_headline_for_a_house_with_figures(bodies, tmp_path):
 
 def test_a_negative_total_says_more_than_the_baseline(bodies, tmp_path):
     (out,) = run([bodies["negative"]], tmp_path)
-    assert out["headline"].startswith("About 1.0 litre more than the baseline since 1 November,")
-    assert out["stats"][0][0] == "Oil over the baseline"
+    assert out["headline"].startswith(
+        "About 1.0 litre more heating oil than the baseline since 1 November,"
+    )
+    assert out["stats"][0][0] == "Heating oil over the baseline"
     assert "more than the baseline" in out["stats"][0][2]
 
 
 def test_still_learning_shows_progress_and_the_oil_so_far(bodies, tmp_path):
     (out,) = run([bodies["learning"]], tmp_path)
-    assert out["headline"] == "Still learning how much oil this house uses: 7 of 14 days."
+    assert out["headline"] == "Still learning how much oil heating this house uses: 7 of 14 days."
     assert out["detail"].startswith("Figures start once 14 full days have counted")
     assert out["house"] == ""
     assert out["stats"][0] == ["Days counted", "7 of 14", ""]
@@ -136,7 +140,9 @@ def test_still_learning_shows_progress_and_the_oil_so_far(bodies, tmp_path):
     assert "Rooms in use warm 98% of the time" in out["days"][1]
     # No baseline outlines until there are figures; the partial day is an empty slot.
     assert out["outlines"] == 0 and out["empty"] == 1
-    assert out["trend"].startswith("Bar chart of oil used each day, 8 days from 1 Nov to 8 Nov.")
+    assert out["trend"].startswith(
+        "Bar chart of heating oil used each day, 8 days from 1 Nov to 8 Nov."
+    )
 
 
 def test_a_day_not_counted_is_an_empty_slot_with_its_reason(bodies, tmp_path):

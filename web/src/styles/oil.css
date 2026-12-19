@@ -11,7 +11,8 @@ body[data-auth="needed"] .oil-view { display: none; }
 
 .oil-cards { display: grid; gap: var(--wa-space-l); grid-template-columns: minmax(0, 1fr); align-items: start; }
 @media (min-width: 75rem) {
-  .oil-cards { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .oil-cards { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); grid-template-rows: auto 1fr; }
+  .oil-uses-card { grid-column: 2; grid-row: 1 / span 2; }
   .oil-wide { grid-column: 1 / -1; }
 }
 .oil-cards wa-card { min-width: 0; }
@@ -30,17 +31,19 @@ body[data-auth="needed"] .oil-view { display: none; }
 .oil-key { flex: none; width: 0.75rem; height: 0.75rem; border-radius: var(--wa-border-radius-s); }
 .oil-bar [data-kind="boiler"], .oil-key[data-kind="boiler"] { background: var(--wa-color-brand-fill-loud); }
 .oil-bar [data-kind="appliance"], .oil-key[data-kind="appliance"] { background: var(--wa-color-neutral-border-loud); }
-.oil-bar [data-kind="unexplained"], .oil-key[data-kind="unexplained"] { background: var(--wa-color-warning-border-loud); }
+.oil-bar [data-kind="unexplained"], .oil-key[data-kind="unexplained"] { background: var(--wa-color-warning-border-normal); }
+.wa-dark .oil-bar [data-kind="unexplained"], .wa-dark .oil-key[data-kind="unexplained"] { background: var(--wa-color-warning-border-loud); }
 
 .oil-table { width: 100%; margin: 0; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .oil-table th, .oil-table td { padding: var(--wa-space-xs) 0 var(--wa-space-xs) var(--wa-space-s); text-align: end; vertical-align: top; border-block-end: var(--wa-border-width-s) solid var(--wa-color-surface-border); background: none; }
 .oil-table th:first-child { padding-inline-start: 0; text-align: start; font-weight: inherit; }
-.oil-table thead th { font-size: var(--wa-font-size-xs); font-weight: var(--wa-font-weight-semibold); color: var(--wa-color-text-quiet); vertical-align: bottom; }
+.oil-table thead th { font-size: var(--wa-font-size-xs); font-weight: var(--wa-font-weight-semibold); color: var(--wa-color-text-quiet); vertical-align: bottom; white-space: nowrap; }
 .oil-table td { white-space: nowrap; }
 .oil-name { display: flex; align-items: center; gap: var(--wa-space-2xs); font-weight: var(--wa-font-weight-semibold); overflow-wrap: anywhere; }
 .oil-basis { display: block; font-size: var(--wa-font-size-xs); font-weight: var(--wa-font-weight-normal); color: var(--wa-color-text-quiet); }
 .oil-litres { display: block; font-weight: var(--wa-font-weight-bold); }
 .oil-cost { display: block; font-size: var(--wa-font-size-s); }
+.oil-table tbody tr:last-child > * { border-block-end: 0; }
 .oil-table tfoot tr > * { border-block-start: 2px solid var(--wa-color-text-normal); border-block-end: 0; }
 
 .oil-switches { display: grid; gap: var(--wa-space-m); padding-block-start: var(--wa-space-m); border-block-start: var(--wa-border-width-s) solid var(--wa-color-surface-border); }

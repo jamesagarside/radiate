@@ -34,7 +34,8 @@ console.log(JSON.stringify(JSON.parse(input).map(({ state, levels }) => {
     line: m.houseLine(state),
     level: m.levelText(t),
     use: m.useText(t),
-    off: oil ? m.boilerOnly(t, oil) : null,
+    off: oil?.appliances.length ? m.offText(oil.appliances[0], t, oil) : "",
+    boilerOnly: oil ? m.boilerOnly(t, oil) : null,
     table,
     shares: m.shares(table),
     tableNotes: m.tableNotes(t, oil, table),
@@ -196,7 +197,7 @@ def test_without_burner_metering_only_the_whole_tank_is_shown(shown):
     assert found["table"]["rows"] == []
     assert found["table"]["total"]["cells"][0]["litres"] == pytest.approx(13.3, abs=1)
     assert "needs burner metering" in found["tableNotes"][0][0]
-    assert found["off"] is None
+    assert found["off"] == ""
     assert found["burner"]["burner"]["label"] == "Heating relay on today"
     assert "Heating only" in found["burner"]["burner"]["sub"]
 
@@ -204,8 +205,9 @@ def test_without_burner_metering_only_the_whole_tank_is_shown(shown):
 def test_with_the_cooker_off_days_left_count_the_boiler_only(bodies, shown):
     on, off = shown["measured"], shown["appliance_off"]
     only = bodies["measured"]["state"]["oil_tank"]["days_left_boiler_only"]
-    assert on["off"] == ["With the range cooker off", only]
-    assert off["off"] is None
+    assert on["off"] == f"With it off: about {only} days of oil left, an estimate."
+    assert off["off"].startswith("Days left count the boiler only: about ")
+    assert on["boilerOnly"] is None  # said once, beside the switch
     assert "Counts the boiler only, as the range cooker is off" in off["headline"]["detail"]
     left = bodies["appliance_off"]["state"]["oil_tank"]["days_left"]
     assert left == pytest.approx(only, rel=0.1)

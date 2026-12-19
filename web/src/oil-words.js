@@ -79,7 +79,7 @@ export function headline(t) {
     return {
       kind: "at-most",
       main: `At most ${days(high)} of oil left.`,
-      detail: "That's the most it could be. Radiate needs a few days of tank readings to give a figure.",
+      detail: "Radiate needs a few days of tank readings to say how long it will last.",
     };
   }
   if (use.step_pending) {
@@ -115,6 +115,7 @@ export function headline(t) {
 // Where the rate behind the days left came from.
 export function rateText(t) {
   const use = t.measured_use ?? {};
+  if (t.fault && t.age_s != null) return `The last good figures, from the level read ${ageText(t.age_s)}.`;
   if (t.stale && t.age_s != null) return `Counted down from the last level, read ${ageText(t.age_s)}.`;
   switch (t.use_rate) {
     case "measured":
@@ -137,7 +138,7 @@ export function rateText(t) {
 export function useText(t) {
   const use = t.measured_use ?? {};
   if (use.litres_per_day == null) return "How fast the tank falls isn't measured yet.";
-  const between = use.low != null && use.high != null && use.low !== use.high ? ` (${litres(use.low)} to ${litres(use.high)})` : "";
+  const between = use.low != null && use.high != null && litres(use.low) !== litres(use.high) ? ` (${litres(use.low)} to ${litres(use.high)})` : "";
   let text = `The tank falls by about ${litres(use.litres_per_day)} L a day${between}, measured over ${days(use.days)}.`;
   if (use.trend && use.usual_litres_per_day != null) text += ` That's ${use.trend} from about ${litres(use.usual_litres_per_day)} L.`;
   return text;
@@ -151,12 +152,19 @@ export function levelText(t) {
   return text && text[0].toUpperCase() + text.slice(1);
 }
 
-// With every appliance off: [label, days], or null when it says nothing new.
+// With every appliance off: [label, days], or null. One appliance has this beside its
+// switch instead (`offText`).
 export function boilerOnly(t, oil) {
-  const on = (oil?.appliances ?? []).filter((a) => a.on);
-  if (!on.length || t.days_left_boiler_only == null) return null;
-  const all = oil.appliances.length;
-  return [all > 1 ? "With everything but the boiler off" : `With the ${inSentence(on[0].name)} off`, t.days_left_boiler_only];
+  const apps = oil?.appliances ?? [];
+  if (apps.length < 2 || !apps.some((a) => a.on) || t.days_left_boiler_only == null) return null;
+  return ["With everything but the boiler off", t.days_left_boiler_only];
+}
+
+// Beside an appliance's switch: the days left with it off, when it is the only one.
+export function offText(a, t, oil) {
+  if (oil.appliances.length !== 1) return "";
+  if (a.on) return t.days_left_boiler_only == null ? "" : `With it off: about ${days(t.days_left_boiler_only)} of oil left, an estimate.`;
+  return t.days_left == null ? "" : `Days left count the boiler only: about ${whole(t.days_left)}.`;
 }
 
 // ---------- what uses the oil ----------

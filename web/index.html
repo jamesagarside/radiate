@@ -331,7 +331,7 @@
         <div class="view-head">
           <h1 class="wa-heading-xl" id="savings-h" tabindex="-1">Savings</h1>
           <p class="sv-headline" id="savings-headline" aria-live="polite">Loading savings…</p>
-          <p class="help-line">An estimate from measured temperatures and the oil Radiate measured, with comfort beside it. <a href="#guide/savings">How savings are worked out</a></p>
+          <p class="help-line">An estimate of heating oil, from measured temperatures and burner time, with comfort beside it. <a href="#guide/savings">How savings are worked out</a></p>
         </div>
 
         <wa-card class="sv-missing" id="savings-missing" aria-label="What savings need" hidden>
@@ -356,7 +356,7 @@
             </div>
             <dl class="stats sv-stats" id="savings-stats"></dl>
             <div class="sv-toolbar">
-              <h3 class="sv-chart-h" id="savings-chart-h">Oil used against the baseline</h3>
+              <h3 class="sv-chart-h" id="savings-chart-h">Heating oil used against the baseline</h3>
               <wa-radio-group label="Show by" class="label-hidden" orientation="horizontal" size="s" id="savings-modes" value="days" hidden>
                 <wa-radio appearance="button" value="days">Days</wa-radio>
                 <wa-radio appearance="button" value="weeks">Weeks</wa-radio>
@@ -364,7 +364,7 @@
               <wa-switch size="s" id="savings-table-toggle" aria-controls="savings-table-wrap">Show as table</wa-switch>
             </div>
             <p class="sv-legend" aria-hidden="true">
-              <span><svg width="12" height="12" viewBox="0 0 12 12"><rect class="sv-act" x="2" y="0" width="8" height="12"/></svg>Oil used</span>
+              <span><svg width="12" height="12" viewBox="0 0 12 12"><rect class="sv-act" x="2" y="0" width="8" height="12"/></svg>Heating oil used</span>
               <span id="savings-legend-base"><svg width="12" height="12" viewBox="0 0 12 12"><rect class="sv-base" x="0.75" y="0.75" width="10.5" height="10.5"/></svg>Baseline, estimated</span>
               <span><svg width="12" height="12" viewBox="0 0 12 12"><rect class="sv-empty" x="0" y="0" width="12" height="12"/></svg>Not counted</span>
             </p>
@@ -380,7 +380,7 @@
             <div class="sv-table-wrap" id="savings-table-wrap" hidden>
               <table class="sv-table">
                 <caption>Each day, oldest first. Litres for the baseline and the saving are estimates; a negative saving used more than the baseline.</caption>
-                <thead><tr><th scope="col">Day</th><th scope="col">Counted</th><th scope="col">Oil used (L)</th><th scope="col">Baseline (L)</th><th scope="col">Saved (L)</th><th scope="col">Outdoor</th><th scope="col">Rooms in use warm</th><th scope="col">Short (degree-hours)</th></tr></thead>
+                <thead><tr><th scope="col">Day</th><th scope="col">Counted</th><th scope="col">Heating oil used (L)</th><th scope="col">Baseline (L)</th><th scope="col">Saved (L)</th><th scope="col">Outdoor</th><th scope="col">Rooms in use warm</th><th scope="col">Short (degree-hours)</th></tr></thead>
                 <tbody id="savings-table-body"></tbody>
               </table>
               <p class="wa-color-text-quiet" id="savings-table-empty" hidden>No full day yet.</p>
@@ -415,13 +415,13 @@
             <h2 slot="header" class="wa-heading-m" id="oil-level-h">Oil left</h2>
             <div class="oil-stack" id="oil-level"></div>
           </wa-card>
+          <wa-card class="oil-uses-card" aria-labelledby="oil-uses-h">
+            <h2 slot="header" class="wa-heading-m" id="oil-uses-h">What uses it</h2>
+            <div class="oil-stack" id="oil-uses"></div>
+          </wa-card>
           <wa-card aria-labelledby="oil-refills-h">
             <h2 slot="header" class="wa-heading-m" id="oil-refills-h">Deliveries</h2>
             <div class="oil-stack" id="oil-refills"></div>
-          </wa-card>
-          <wa-card class="oil-wide" aria-labelledby="oil-uses-h">
-            <h2 slot="header" class="wa-heading-m" id="oil-uses-h">What uses it</h2>
-            <div class="oil-stack" id="oil-uses"></div>
           </wa-card>
           <wa-card class="oil-wide" aria-labelledby="oil-chart-h">
             <div slot="header" class="oil-chart-head">
@@ -643,6 +643,7 @@
               <li><a href="#guide/devices">Devices</a></li>
               <li><a href="#guide/suggestions">Suggestions</a></li>
               <li><a href="#guide/savings">Savings</a></li>
+              <li><a href="#guide/oil">Oil</a></li>
               <li><a href="#guide/settings">Settings</a></li>
               <li><a href="#guide/security-log">The security log</a></li>
               <li><a href="#guide/raw-data">Raw data and exporting it</a></li>
@@ -874,18 +875,34 @@
 
             <section class="g-sec" id="g-savings" aria-labelledby="g-savings-h">
               <h3 class="wa-heading-l g-h" id="g-savings-h" tabindex="-1">Savings</h3>
-              <p>The Savings page estimates how much oil Radiate saved, and shows how warm the rooms in use were beside it, so a saving that cost comfort is plain to see.</p>
+              <p>The Savings page estimates how much heating oil Radiate saved, and shows how warm the rooms in use were beside it, so a saving that cost comfort is plain to see.</p>
               <p>Savings are measured against one baseline: a heating timer on from the first person up to the last to bed every day, with each room's valve set to its usual temperature. That is roughly what the house would do with a plain timer and thermostatic valves. Radiate builds it from your household's times, so it needs a household setup.</p>
               <p>Radiate doesn't run the baseline. Each day it measures how warm each room was against the temperature outside, works out how warm the baseline would have kept it, and turns the difference into litres using how much oil this house burns for each degree of warmth. Warmth from an open fire, a range cooker or the sun counts the same on both sides, so it isn't taken as a saving.</p>
               <dl class="g-terms g-words">
-                <div><dt>Still learning</dt><dd>Figures start after 14 full days have counted, and once oil use follows the weather closely enough. Until then the page shows the oil used each day so far.</dd></div>
+                <div><dt>Still learning</dt><dd>Figures start after 14 full days have counted, and once oil use follows the weather closely enough. Until then the page shows the heating oil used each day so far.</dd></div>
                 <div><dt>Not counted</dt><dd>A day Radiate didn't see in full, or with the outdoor sensor or a room's sensor missing for a few hours. It shows as an empty slot with the reason, never as zero.</dd></div>
                 <div><dt>More than the baseline</dt><dd>Some days Radiate uses more oil than the baseline, for example warming a room before the timer would have. Those days count against the saving; they aren't hidden.</dd></div>
                 <div><dt>Estimated share</dt><dd>How the saving splits between rooms. It's worked out from each room's temperatures, so treat it as a guide rather than a measurement.</dd></div>
               </dl>
-              <p>Litres come from the time the boiler was called for heat, times the burner's nozzle rating. The boiler's own thermostat switches the burner off for spells within that time, so the litres read high: they are an upper bound until the burner itself is measured. The percentage saved still holds, as both sides read high by the same factor.</p>
+              <p>Litres are for heating only, as hot water doesn't follow the weather. They are burner time times the burner's nozzle rating. Where the relay measures the boiler's power, Radiate knows when the burner was lit. Where it doesn't, Radiate counts the whole time it called for heat. The boiler's own thermostat switches the burner off for spells within that time, so those litres are an upper bound and the page says so. The percentage saved still holds, as both sides read high by the same factor.</p>
               <p>Every figure says "about" because it is an estimate. Radiate doesn't project a year from a few weeks, and it needs an outdoor sensor and the boiler's nozzle rating to estimate at all.</p>
             </section>
+            <section class="g-sec" id="g-oil" aria-labelledby="g-oil-h">
+              <h3 class="wa-heading-l g-h" id="g-oil-h" tabindex="-1">Oil</h3>
+              <p>The Oil page shows what's in the tank, about how long it will last and what uses it. It appears once Home Assistant sends Radiate the tank's level, or you name something else on the tank in <a href="#settings/tank">Settings</a>.</p>
+              <p>Two things are measured. The tank sensor gives the level, and the fall of the level over days gives the litres a day. The boiler's litres are an estimate: the time its burner was lit, times the nozzle rating, for heating and hot water together. What the tank loses beyond that is the range cooker, or whatever else you named.</p>
+              <dl class="g-terms g-words">
+                <div><dt>Days left</dt><dd>The oil above the reserve divided by the litres a day, with a range. Colder weather uses more, so read it as days at the present rate.</dd></div>
+                <div><dt>At most</dt><dd>In the first days there is no rate yet, only a limit on how long the oil could last.</dd></div>
+                <div><dt>Provisional</dt><dd>There is a rate, from a few days of readings or while the rate is changing. It can still move.</dd></div>
+                <div><dt>If it was a one-off</dt><dd>The level moved by more than usual in a day. Until Radiate has seen another day or two, it shows the days left both ways.</dd></div>
+                <div><dt>Not explained</dt><dd>The tank is losing oil that neither the boiler nor anything you named accounts for. Check for a leak.</dd></div>
+              </dl>
+              <p>The boiler and the range cooker can only be told apart when the relay measures the boiler's power. Without that, the page shows the whole tank.</p>
+              <p>The range cooker's switch is a note to Radiate, which can't turn the cooker on or off. Change it when you light the cooker or put it out, so the days left count the right things. Costs use the price from Home Assistant or Settings.</p>
+              <p>On the House page, the Boiler card counts burner starts and relay starts apart. A relay start is Radiate calling for heating. A burner start is the burner lighting, for heating or hot water. A relight is the burner lighting again while heat was still called for, which the boiler's own thermostat does.</p>
+            </section>
+
             <section class="g-sec" id="g-raw-data" aria-labelledby="g-raw-data-h">
               <h3 class="wa-heading-l g-h" id="g-raw-data-h" tabindex="-1">Raw data and exporting it</h3>
               <p>The Raw data page shows every reading Radiate records, once a minute, for as long as the house file keeps its history (14 days unless <code>house.history_days</code> says otherwise). Search for a room or a reading, pick a time, and the chart and table show it. Download CSV or JSON to open it in a spreadsheet or another tool.</p>
@@ -932,6 +949,7 @@
                 <div><dt>Lounge radiator not warming: check the valve</dt><dd>That radiator stayed cold for 3 burns while others warmed. The valve may be stuck.</dd></div>
                 <div><dt>Lounge: TRV not reachable</dt><dd>The valve isn't answering. See Devices.</dd></div>
                 <div><dt>Boiler short-cycling</dt><dd>The boiler started more often than it should, so Radiate makes it rest longer for a day.</dd></div>
+                <div><dt>Oil alerts</dt><dd>Less than 21 days of oil left, an old tank reading, a sudden drop, or oil use that nothing explains. They open the <a href="#guide/oil">Oil</a> page, which shows the figures behind them.</dd></div>
                 <div><dt>No TRVs reachable: safe mode</dt><dd>See <a href="#guide/problems">When something goes wrong</a>.</dd></div>
               </dl>
               <p>Battery, signal and offline devices are alerts too, with a See devices link under them.</p>
@@ -956,7 +974,7 @@
               <ul>
                 <li><strong>Overview</strong>: the heating mode with Auto, Frost and Off, Eco or Comfort, the boiler, alerts, the outside temperature, hot water with a one-hour boost, a tile for every room with its reading and target, and who is away.</li>
                 <li><strong>Rooms</strong>: each room's temperature and humidity over the last day (or longer, if you choose), its target with a Back to schedule button, its opening limit and the valve's activity, then the boiler's day and the batteries.</li>
-                <li><strong>Analysis</strong>: pick a day, week or month to see the boiler's burner hours, starts and oil, and each room's lowest, average and highest temperature.</li>
+                <li><strong>Analysis</strong>: pick a day, week or month to see the boiler's burner hours, starts and oil, what the tank holds, and each room's lowest, average and highest temperature.</li>
               </ul>
               <p>Settings also says whether the Radiate integration is reporting to Radiate. Make the dashboard again after you add rooms or rename devices. If a card says an entity isn't found, its ID in Home Assistant is different, usually because a room was renamed after the integration was added: rename the entity in Home Assistant to match.</p>
               <p>Radiate doesn't need Home Assistant to run the heating. If Home Assistant stops, the heating carries on.</p>
