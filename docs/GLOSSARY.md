@@ -763,7 +763,7 @@ The oil the boiler used in a day, heating plus the hot-water store. Heating oil 
 Code: `litres_total`, `burner_hours_total` and `kwh_total` in the daily summary, beside `litres`, `burner_hours` and `kwh`.
 
 **Tank level**:
-The oil left in the tank: the time-weighted mean of a tank-level sensor's readings in the last 24 hours, leaving out wild ones. Never one reading. Kept, and marked stale, when readings stop, while days of oil left count down. Untrusted: nothing decides from it.
+The oil left in the tank: the time-weighted mean of a tank-level sensor's readings in the last 24 hours, leaving out wild ones. Never one reading. Kept, and marked stale, when readings stop or stop changing, while days of oil left count down. Untrusted: nothing decides from it.
 Code: `Tank.level` (`radiate.core.tank`), `oil_tank.level_litres` and `oil_tank.stale` in `state`, API `POST /api/v1/oil-tank`, alert `oil.level_stale`.
 
 **Sensor step**:
@@ -771,12 +771,16 @@ The smallest change a tank-level sensor can show, about 22 L (1 cm) for the refe
 Code: `Tank.resolution`, config `tank.resolution_l`, `oil_tank.measured_use.resolution_litres`.
 
 **Refill**:
-Tank readings well above the tank level that agree with each other for 3 hours. It restarts the tank level's window. Measured use and the burn rate carry on through it. One that goes back within 3 days was the sensor, and is removed.
+Tank readings well above the tank level that agree with each other for 3 hours. It restarts the tank level's window. Measured use and the burn rate carry on through it. One that goes back within 3 days, with no reading changing in between, was the sensor, and is removed.
 Code: `Jump`, `oil_tank.refills` and `oil_tank.last_refill`.
 
 **Sudden drop**:
 The same as a refill, downwards: oil taken, or a burst pipe.
 Code: `Jump`, `oil_tank.drops`, `oil_tank.last_drop`, alert `oil.sudden_drop`.
+
+**One-off step**:
+A loss or top-up too small to be a sudden drop or a refill, after which the tank falls as it did before. Measured use goes through it.
+Code: `Tank._one_offs`, `oil_tank.measured_use.step_pending`.
 
 **Measured use**:
 How many litres a day the tank falls, whatever uses the oil, with a low and a high figure from how much the daily levels scatter. `provisional` at first and after a change of rate, then `measured`. Kept through a refill, a drop or a gap in the readings.
@@ -795,7 +799,7 @@ Litres of oil per hour of burner firing, learned from the fall in tank level aga
 Code: `Tank.fit`, `oil_tank.burn_rate`.
 
 **Days of oil left**:
-The tank level, less any reserve, divided by measured use. Until there has been a measured use, divided by the boiler's recent metered use.
+The tank level, less any reserve, divided by measured use. Until there has been a measured use, divided by the boiler's recent metered use. If something else is known to burn oil, that gives the high figure only.
 Code: `oil_tank.days_left`, `days_left_low`, `days_left_high` and `use_rate`, config `tank.reserve_l`.
 
 ## Safety and fallback

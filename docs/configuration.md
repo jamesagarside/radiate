@@ -256,7 +256,7 @@ tank:
 | `resolution_l` | none | The smallest change the sensor can show, 0.1 to 500 L. Without it, Radiate learns it from the readings |
 | `other_consumer` | none | Anything else that burns oil from the same tank, such as a range cooker, in up to 40 characters. Radiate uses the name for the share the boiler doesn't explain |
 
-If the tank falls faster than the boiler burns and `other_consumer` isn't set, Radiate raises `oil.accounting_mismatch`, because the rest could be a leak. Set it only if you know of another appliance on the tank: it turns that warning off. Radiate still raises `oil.other_use_up` when the share the boiler doesn't explain rises above its usual level, so a leak that starts later is reported.
+If the tank falls faster than the boiler burns and `other_consumer` isn't set, Radiate raises `oil.accounting_mismatch`, because the rest could be a leak. Set it only if you know of another appliance on the tank: it turns that warning off. Radiate still raises `oil.other_use_up` when the share the boiler doesn't explain rises above its usual level, so a leak that starts later is reported. With it set, Radiate also doesn't use the boiler's rate alone for days of oil left, because that would be too high. In a new tank's first days it only gives the high figure.
 
 ### store
 
