@@ -20,6 +20,9 @@ Suggestions built here:
   typical lag.
 - `valve.passing`: a valve the leak check flagged (`ValveCheck.leaking`): its
   radiator warmed while it was shut in 2 or more of the last 5 judged burns.
+- `boiler.burner_cycling`: the burner lights more often, per hour the heating relay is
+  on, than the boiler guard lets the relay start (`BoilerConfig.max_starts_per_hour`):
+  the boiler's own thermostat is cycling it inside Radiate's calls. Needs burner metering.
 - `zigbee.weak_link`: devices whose signal, or whose link to their router after a
   network scan, is below the weak signal limit, grouped by the router they use.
 
@@ -51,6 +54,8 @@ SEVERITIES = ("act", "consider", "info")  # most pressing first
 READY = "ready"
 LEARNING = "learning"
 NOT_JUDGED = "not_judged"
+# Heating relay time in the last days before the burner's cycling is judged, hours.
+CYCLING_MIN_RELAY_H = 4.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -446,6 +451,63 @@ def _weak_links(devices: list[DeviceLink], weak_lqi: float) -> list[Suggestion]:
     return out
 
 
+def _burner_cycling(cfg: HouseConfig, st: EngineState) -> list[Suggestion]:
+    """The boiler's own thermostat lighting the burner too often inside Radiate's calls,
+    over today and the last closed days with burner metering."""
+    days = [d for d in (*st.ledger.history, st.ledger.summary(None)) if _metered(d)]
+    relay_h = sum(d["relay_hours"] for d in days)
+    starts = sum(d["burner"]["heating_starts"] for d in days)
+    limit = cfg.boiler.max_starts_per_hour
+    if relay_h < CYCLING_MIN_RELAY_H or starts <= limit * relay_h:
+        return []
+    fired_h = sum(d["burner"]["heating_hours"] for d in days)
+    mean_min = fired_h * 60 / starts
+    rate = starts / relay_h
+    return [
+        Suggestion(
+            id="boiler.burner_cycling",
+            kind="boiler.burner_cycling",
+            severity="consider",
+            title="The burner starts too often while heating",
+            evidence=(
+                f"The burner lit {starts} times in {_num(relay_h)} hours of heating, about "
+                f"{_num(rate)} times an hour, and ran for about {mean_min:.0f} minutes each "
+                f"time. Radiate starts the boiler at most {limit} times an hour, but the "
+                "boiler's own thermostat turns the burner off and on in between."
+            ),
+            action=(
+                "If the boiler's thermostat is set low, try it a little higher, so each "
+                "burn lasts longer. If it is already high, the radiators that are open take "
+                "less heat than the burner makes: heating more rooms together helps. Ask "
+                "your heating engineer about a smaller nozzle at the next service."
+            ),
+            confidence="high" if len(days) >= 5 else "medium",
+            basis=(
+                f"Counted from the relay's power reading once a minute over {len(days)} "
+                f"{'day' if len(days) == 1 else 'days'}, so very short stops can be missed."
+            ),
+            values={
+                "burner_starts": starts,
+                "relay_hours": round(relay_h, 2),
+                "starts_per_relay_hour": round(rate, 1),
+                "mean_run_min": round(mean_min, 1),
+                "limit_per_hour": limit,
+            },
+        )
+    ]
+
+
+def _metered(day: dict) -> bool:
+    burner = day.get("burner")
+    return (
+        isinstance(burner, dict)
+        and bool(burner.get("metered"))
+        and burner.get("heating_starts") is not None
+        and burner.get("heating_hours") is not None
+        and day.get("relay_hours") is not None
+    )
+
+
 def suggest(
     cfg: HouseConfig,
     st: EngineState,
@@ -472,6 +534,7 @@ def suggest(
         *_undersized(cfg, ready, targets or {}, leaky),
         *loss,
         *slow,
+        *_burner_cycling(cfg, st),
         *_weak_links(devices or [], weak_lqi),
     ]
     found.sort(key=lambda x: SEVERITIES.index(x.severity))

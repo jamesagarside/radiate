@@ -393,3 +393,37 @@ def test_loss_confidence_follows_the_loss_covariance():
     st = learned(confidence=0.7)
     assert round(loss_confidence(st.rooms["bedroom_1"].est), 2) == 0.7
     assert loss_confidence(EngineState.new(CFG).rooms["bedroom_1"].est) == 0.0
+
+
+# --- the burner cycling inside the relay's calls -----------------------------------------
+
+
+def burner_day(starts, relay_h=6.0, hours=3.0, metered=True) -> dict:
+    return {
+        "relay_hours": relay_h,
+        "burner": {
+            "metered": metered,
+            "heating_starts": starts if metered else None,
+            "heating_hours": hours if metered else None,
+        },
+    }
+
+
+def cycling(days) -> list:
+    st = learned()
+    st.ledger.history = days
+    return [s for s in suggest(CFG, st).suggestions if s.kind == "boiler.burner_cycling"]
+
+
+def test_a_burner_cycling_on_its_thermostat_is_suggested_once():
+    (s,) = cycling([burner_day(30), burner_day(24)])
+    assert s.values["burner_starts"] == 54 and s.values["starts_per_relay_hour"] == 4.5
+    assert s.values["mean_run_min"] == 6.7 and s.values["limit_per_hour"] == 3
+    assert s.severity == "consider" and "\u2014" not in s.evidence + s.action + s.basis
+
+
+def test_normal_unmetered_or_too_little_burner_time_is_not_cycling():
+    assert cycling([burner_day(18)]) == []  # 3 an hour, the guard's own limit
+    assert cycling([burner_day(60, metered=False)]) == []
+    assert cycling([burner_day(20, relay_h=3.0)]) == []
+    assert cycling([]) == []
