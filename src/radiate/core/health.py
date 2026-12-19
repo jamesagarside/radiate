@@ -18,7 +18,8 @@
   the room's temperature as its own, so it never shows its radiator warming. There the
   room itself is judged, for each 90 min of heat in a burn (the first one also if the
   burn ends after at least 40 min): under 0.2 K of rise is a miss, if at least half of the
-  other rooms calling warmed and the room has not warmed earlier in the burn. A burn can
+  other rooms calling warmed and the room has not warmed earlier in the burn (0.6 K
+  within an hour, or in one of those 90 min). A burn can
   last most of a day in cold weather, so one can hold all 3 misses. The flag clears when
   the room rises 0.6 K within an hour. A room with a heat source of its own, or one
   warming by more than its model explains, can do that without its radiator, so there it
@@ -214,6 +215,7 @@ class ValveCheck:
     stretch_s: float = 0.0
     stretch_low: float | None = None
     stretch_rise: float = 0.0
+    warmed: bool = False  # this burn: a stretch warmed the room, if slower than `rose` asks
     others_warmed: bool = False  # this burn: half of the other calling rooms warmed
     over: bool = False  # the burn has ended; its figures stay until the next one starts
     other_heat: bool = False  # this burn: something besides the radiator may warm the room
@@ -288,7 +290,7 @@ class ValveCheck:
         self.eligible_s, self.low, self.rose, self.judged = 0.0, None, False, False
         self.recent = []
         self._new_stretch()
-        self.others_warmed = self.over = self.other_heat = False
+        self.warmed = self.others_warmed = self.over = self.other_heat = False
 
     def _new_stretch(self) -> None:
         self.stretch_s, self.stretch_low, self.stretch_rise = 0.0, None, 0.0
@@ -338,12 +340,18 @@ class ValveCheck:
         long_enough, rise = self.stretch_s >= STUCK_AFTER_S, self.stretch_rise
         self._new_stretch()
         if rise >= ROOM_WARMED_K - 1e-6:
+            self.warmed = True  # the radiator works: no miss for the rest of this burn
             if not first:
                 return False  # at most one warm verdict a burn: a fire can last for hours
             self.warm_burns += 1
             if self.warm_burns >= ROOM_CLEAR_BURNS or not (self.other_heat or self.untrusted):
                 self.misses, self.untrusted = 0, False
-        elif long_enough and rise < ROOM_COLD_K - 1e-6 and not self.rose and self.others_warmed:
+        elif (
+            long_enough
+            and rise < ROOM_COLD_K - 1e-6
+            and not (self.rose or self.warmed)
+            and self.others_warmed
+        ):
             self.warm_burns = 0
             return self._miss()
         return False

@@ -2,6 +2,8 @@
 
 from collections.abc import Callable
 
+import pytest
+
 from radiate.core import (
     EngineState,
     HeatSource,
@@ -444,6 +446,29 @@ def test_a_room_that_warmed_is_no_miss_later_in_the_same_burn():
         v.observe_room(60.0, flowing=True, eligible=True, room=room, other_heat=False)
         v.judge_room(True)
     assert v.misses == 0 and not v.untrusted
+
+
+@pytest.mark.parametrize(
+    "start_min, kph, rise",
+    [
+        (0, 0.5, 0.75),  # 0.75 K in the first 90 minutes
+        (0, 0.55, 1.65),  # 1.65 K over three hours
+        (90, 0.5, 0.75),  # the same, but only after a slow start
+    ],
+)
+def test_a_room_that_warmed_slowly_is_no_miss_later_in_the_same_burn(start_min, kph, rise):
+    # Never 0.6 K within an hour, then it holds short of its target and keeps calling.
+    v = ValveCheck()
+    for m in range(12 * 60):
+        room = 17.0 + min(max(0, m - start_min) * kph / 60, rise)
+        v.observe_room(60.0, flowing=True, eligible=True, room=room, other_heat=False)
+        v.judge_room(True)
+        assert not v.untrusted, f"flagged after {m} min"
+    assert not v.rose and v.misses <= 1  # the slow start itself is a miss
+    # The next burn is judged afresh: a valve that seizes later is still found.
+    v.observe_room(60.0, flowing=False, eligible=True, room=17.0, other_heat=False)
+    room_burn(v, 0.0, minutes=5 * 60)
+    assert v.untrusted
 
 
 def test_one_long_burn_counts_as_one_warm_burn():
