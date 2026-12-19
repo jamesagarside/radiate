@@ -801,14 +801,14 @@ _Avoid_: other consumer
 
 **Draw**:
 Litres a day the oil appliances take while they are on: measured, learned earlier, or rated by the maker.
-Code: `Draw`, `Tank.normal` (`radiate.core.tank`), `oil.appliances[].basis`, config `rated_l_per_week`.
+Code: `Draw`, `Tank.normal` (`radiate.core.tank`), `oil.appliances[].basis`, config `rated_l_per_week`, alert `oil.above_rating`.
 
 **Unexplained use**:
 Oil the tank loses that neither the boiler nor an oil appliance accounts for. It may be a leak.
 Code: `Rise` (`radiate.core.tank`), `unexplained` in `oil`, alert `oil.unexplained`.
 
 **Oil costs**:
-Litres times the oil price, for the boiler, each oil appliance and the tank, by day and for the month so far.
+Litres times the oil price, for the boiler, each oil appliance and the tank, by day, for the month so far and for the last closed month.
 Code: `Costs`, `figures` (`radiate.core.oil`), `oil` in `state`, config `tank.price_per_litre`, API `POST /api/v1/oil-price`.
 
 **Accounting mismatch**:

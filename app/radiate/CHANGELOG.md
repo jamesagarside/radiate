@@ -13,9 +13,9 @@
 - Oil used per day, measured from the fall in tank level, with a low and a high figure. Days of oil left now come from it and have a low and a high figure too. Until the tank has fallen far enough to measure, they still come from the boiler's metered use. If you've named another appliance on the tank, you only get the high figure until then.
 - The boiler's share of the oil, and what something else used.
 - Oil appliances. If a range cooker shares the tank, name it in **Settings** > **Oil tank**. Radiate works out what it uses a day, and what it and the boiler each cost a day and this month. When you turn it off, use its switch in the same place, and days of oil left change at once.
-- The oil price, set in Settings or sent by Home Assistant. Each day keeps the price it had.
+- The oil price, set in Settings or sent by Home Assistant. Each day keeps the price it had. If Home Assistant stops sending it for a day, Radiate goes back to the price in Settings and says so there. A price that looks like pence or cents gets a warning.
 - Days of oil left for the boiler alone, which is how long the oil lasts with the range cooker off.
-- Oil alerts: oil running low (under 21 days), a sudden drop in the tank, no tank reading for a day or one that has stopped changing, and a tank that falls faster than the boiler burns, which is another appliance or a leak. Another alerts you when oil goes that neither the boiler nor a named appliance explains, so a leak is still reported. In simulation a leak of 30 L a day was found within a week.
+- Oil alerts: oil running low (under 21 days), a sudden drop in the tank, no tank reading for a day or one that has stopped changing, and a tank that falls faster than the boiler burns, which is another appliance or a leak. Another alerts you when oil goes that neither the boiler nor a named appliance explains, so a leak is still reported. In simulation a leak of 30 L a day was found within a week. If you give the appliance's rated use, Radiate also tells you when what it learned is above that, which can be a small leak that was there from the start.
 - An alert when Radiate can't work out the oil figures. The last known level, the days left and any oil alerts stay in place until it can.
 - Tank settings: capacity, a reserve to leave out of days left, the sensor's step, the oil price, and the other appliances.
 - Daily totals for heating plus hot water: burner hours, litres and kWh. The telemetry schema is now 1.2, and its oil consumed metrics use the totals.
@@ -29,6 +29,7 @@
 - The whole gap after a restart now counts as time Radiate didn't see. Before, up to 5 minutes of it went unreported.
 - The App tells Home Assistant about itself once its server is listening. Before, Home Assistant could look for the server too early on a first start and drop the discovered integration.
 - The App's options show their names and descriptions. A mistake in the translation file stopped them loading.
+- A request whose JSON is nested too deeply gets a 400 reply. It got a 500.
 - Stopping the server takes under a second with the web UI open. It took 10, which is when Docker kills a container.
 
 ### Changed
